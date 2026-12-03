@@ -8,7 +8,7 @@ const Module = require('module');
 const origLoad = Module._load;
 const vsMock = {};
 Module._load = function (req, ...rest) { return req === 'vscode' ? vsMock : origLoad.call(this, req, ...rest); };
-const { markdownItPlugin, diagnosticsFor, planTree } = require('../src/extension.js');
+const { markdownItPlugin, diagnosticsFor, planTree, treeBlockOf } = require('../src/extension.js');
 const { findBlocks, labelOf } = require('../src/blocks.js');
 const { standaloneSvg } = require('../src/bake.js');
 const engine = require('../engine/jp-uml.js');
@@ -105,6 +105,16 @@ const done = (async () => {
   assert.strictEqual(names(plan.exists), 'my-app/ my-app/README.md');
   assert.strictEqual(names(plan.conflict), 'my-app/src/ my-app/src/main.ts');
   assert.throws(() => engine.treePaths('ツリー\na\n  ../x'), /使えません/);
+  // 6. フォルダ → ツリー図 → 作るものの一覧 が元のフォルダと同じになる
+  vsMock.workspace.fs.readDirectory = async (u) => fs.readdirSync(u.fsPath, { withFileTypes: true }).map((e) => [e.name, e.isDirectory() ? 2 : 1]);
+  fs.mkdirSync(path.join(tmp, 'my-app/sub 10/deep'), { recursive: true });
+  fs.mkdirSync(path.join(tmp, 'my-app/sub 2'));
+  fs.writeFileSync(path.join(tmp, 'my-app/x # y.md'), '');
+  fs.mkdirSync(path.join(tmp, 'my-app/node_modules'));
+  const r = await treeBlockOf({ fsPath: path.join(tmp, 'my-app') }, ['node_modules']);
+  assert.strictEqual(r.text, '```jp_uml\nツリー\nmy-app/\n  sub 2/\n  sub 10/\n    deep/\n  README.md\n  src\n  "x # y.md"\n```\n');
+  const body = r.text.split('\n').slice(1, -2).join('\n');
+  assert.strictEqual(engine.treePaths(body).map((e) => e.path).join(','), 'my-app,my-app/sub 2,my-app/sub 10,my-app/sub 10/deep,my-app/README.md,my-app/src,my-app/x # y.md');
   fs.rmSync(tmp, { recursive: true, force: true });
 })();
 

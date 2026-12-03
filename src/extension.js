@@ -190,6 +190,67 @@ async function cmdCreateTree(uri, index) {
   }
 }
 
+// ---------------------------------------------------------------- フォルダの中身からツリー図を作る
+
+const MAX_ITEMS = 500; const MAX_DEPTH = 12;
+
+// フォルダを読んで、ツリー図（```jp_uml ブロック）の文字にする。除くもの: 設定 jpUml.treeExclude（既定は .git・node_modules など）
+async function treeBlockOf(folderUri, exclude) {
+  const skip = new Set(exclude || []);
+  const coll = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' });
+  let count = 0; let cut = false;
+  const read = async (uri, depth) => {
+    let entries;
+    try { entries = await vscode.workspace.fs.readDirectory(uri); } catch (_) { return []; }
+    const items = entries.filter(([name]) => !skip.has(name))
+      .map(([name, type]) => ({ name, folder: (type & vscode.FileType.Directory) !== 0 }));
+    if (items.length && depth >= MAX_DEPTH) { cut = true; return [{ more: true }]; }
+    items.sort((a, b) => (b.folder ? 1 : 0) - (a.folder ? 1 : 0) || coll.compare(a.name, b.name));
+    const kids = [];
+    for (const x of items) {
+      if (count >= MAX_ITEMS) { cut = true; kids.push({ more: true }); break; }
+      count++;
+      kids.push({ name: x.name, folder: x.folder, children: x.folder ? await read(vscode.Uri.joinPath(uri, x.name), depth + 1) : [] });
+    }
+    return kids;
+  };
+  const name = path.basename(folderUri.fsPath || folderUri.path) || '/';
+  const root = { name, folder: true, children: await read(folderUri, 0) };
+  return { text: `\`\`\`jp_uml\n${engine.treeSource(root)}\n\`\`\`\n`, count, cut };
+}
+
+const excludeSetting = () => vscode.workspace.getConfiguration('jpUml').get('treeExclude', ['.git', 'node_modules', '.DS_Store', '.obsidian', '.trash']);
+const cutNote = (r) => (r.cut ? '。多いので一部を「...」で省きました' : '');
+
+// エクスプローラーでフォルダを右クリック →「ツリー図としてコピー」
+async function cmdCopyFolderTree(uri) {
+  if (!(uri instanceof vscode.Uri)) {
+    const picked = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: 'ツリー図にする',
+      defaultUri: vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0] ? vscode.workspace.workspaceFolders[0].uri : undefined });
+    if (!picked || !picked.length) return;
+    uri = picked[0];
+  }
+  const r = await treeBlockOf(uri, excludeSetting());
+  await vscode.env.clipboard.writeText(r.text);
+  vscode.window.showInformationMessage(`ツリー図をコピーしました（${r.count} 個${cutNote(r)}）`);
+}
+
+// コマンド「フォルダからツリー図を挿入」: フォルダを選ぶと、Markdown のカーソルの位置にツリー図を入れる
+async function cmdInsertFolderTree() {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || editor.document.languageId !== 'markdown') { return cmdCopyFolderTree(); }
+  const ws = vscode.workspace.getWorkspaceFolder(editor.document.uri) || (vscode.workspace.workspaceFolders || [])[0];
+  const picked = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: 'ツリー図にする',
+    defaultUri: ws ? ws.uri : (editor.document.isUntitled ? undefined : vscode.Uri.joinPath(editor.document.uri, '..')) });
+  if (!picked || !picked.length) return;
+  const r = await treeBlockOf(picked[0], excludeSetting());
+  const pos = editor.selection.active;
+  const line = editor.document.lineAt(pos.line);
+  const atEnd = line.text.trim() !== '';
+  await editor.edit((eb) => eb.insert(atEnd ? line.range.end : pos, `${atEnd ? '\n' : ''}${r.text}`));
+  if (r.cut) vscode.window.showInformationMessage(`フォルダの中身が多いので、一部を「...」で省きました（${r.count} 個まで）`);
+}
+
 // ---------------------------------------------------------------- CodeLens（ブロックの上のボタン）
 
 class LensProvider {
@@ -257,6 +318,8 @@ function activate(context) {
     vscode.commands.registerCommand('jpUml.saveAll', cmdSaveAll),
     vscode.commands.registerCommand('jpUml.copySvg', cmdCopy),
     vscode.commands.registerCommand('jpUml.createTree', cmdCreateTree),
+    vscode.commands.registerCommand('jpUml.insertFolderTree', cmdInsertFolderTree),
+    vscode.commands.registerCommand('jpUml.copyFolderTree', cmdCopyFolderTree),
     vscode.languages.registerCodeLensProvider({ language: 'markdown' }, lens),
     vscode.workspace.onDidOpenTextDocument(check),
     vscode.workspace.onDidChangeTextDocument((e) => later(e.document)),
@@ -274,4 +337,4 @@ function activate(context) {
 
 function deactivate() {}
 
-module.exports = { activate, deactivate, markdownItPlugin, diagnosticsFor, planTree };
+module.exports = { activate, deactivate, markdownItPlugin, diagnosticsFor, planTree, treeBlockOf };

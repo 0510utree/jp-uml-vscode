@@ -38,7 +38,9 @@
   "icon": "media/icon.png",
   "main": "./src/extension.js",
   "activationEvents": [
-    "onLanguage:markdown"
+    "onLanguage:markdown",
+    "onCommand:jpUml.copyFolderTree",
+    "onCommand:jpUml.insertFolderTree"
   ],
   "contributes": {
     "markdown.markdownItPlugins": true,
@@ -68,6 +70,16 @@
         "command": "jpUml.createTree",
         "title": "ツリー図からフォルダ・ファイルを作成",
         "category": "JP UML"
+      },
+      {
+        "command": "jpUml.insertFolderTree",
+        "title": "フォルダからツリー図を挿入",
+        "category": "JP UML"
+      },
+      {
+        "command": "jpUml.copyFolderTree",
+        "title": "ツリー図としてコピー",
+        "category": "JP UML"
       }
     ],
     "menus": {
@@ -87,6 +99,19 @@
         {
           "command": "jpUml.createTree",
           "when": "editorLangId == markdown"
+        },
+        {
+          "command": "jpUml.insertFolderTree"
+        },
+        {
+          "command": "jpUml.copyFolderTree"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "jpUml.copyFolderTree",
+          "when": "explorerResourceIsFolder",
+          "group": "6_copypath@99"
         }
       ]
     },
@@ -102,6 +127,20 @@
           "type": "boolean",
           "default": true,
           "description": "記法の誤りを「問題」パネルとエディタの波線で知らせる"
+        },
+        "jpUml.treeExclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            ".git",
+            "node_modules",
+            ".DS_Store",
+            ".obsidian",
+            ".trash"
+          ],
+          "description": "フォルダからツリー図を作るときに読まない名前"
         }
       }
     }

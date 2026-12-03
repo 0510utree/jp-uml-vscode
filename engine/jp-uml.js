@@ -753,18 +753,22 @@ function parseTree(lines, h, fm, warnings) {
     let s = raw.slice(pre.length);
     const bullet = /^[*•・]\s+/.exec(s); if (bullet) { col += bullet[0].length; s = s.slice(bullet[0].length); }
     const classes = [];
+    // 引用符で囲んだ名前（"a # b" のように、記号を含む名前）。閉じた後ろの / はフォルダの印
+    let quoted = null;
+    const q0 = QUOTES[s[0]];
+    if (q0) { const e = s.indexOf(q0, 1); if (e > 0) { quoted = s.slice(1, e); s = s.slice(e + 1); } }
     s = s.replace(/\s*:::([\p{L}\p{N}_-]+)/gu, (_, c) => { classes.push(c); return ''; });
     let comment = null;
     const cm = /(?:\s+(?:#|\/\/|<--?)|\s*←)\s*(.*)$/.exec(s);
     if (cm) { comment = cm[1].trim() || null; s = s.slice(0, cm.index); }
-    let name = s.trim();
-    const q = QUOTES[name[0]]; if (q && name.length >= 2 && name.endsWith(q)) name = name.slice(1, -1);
+    let name = quoted != null ? quoted : s.trim();
     let folder = false;
-    if (name.length > 1 && /[/\\]$/.test(name)) { folder = true; name = name.slice(0, -1); }
+    if (quoted != null) folder = /^\s*[/\\]/.test(s);
+    else if (name.length > 1 && /[/\\]$/.test(name)) { folder = true; name = name.slice(0, -1); }
     if (!name) { if (comment) throw new JpUmlError(ln, '説明の前に、ファイル名かフォルダ名を書いてください'); continue; }
     while (stack.length && stack[stack.length - 1].col >= col) stack.pop();
     const parent = stack.length ? stack[stack.length - 1].item : null;
-    const item = { name, folder, comment, classes, ln, parent, depth: parent ? parent.depth + 1 : 0, children: [], more: TREE_MORE.has(name) };
+    const item = { name, folder, comment, classes, ln, parent, depth: parent ? parent.depth + 1 : 0, children: [], more: quoted == null && TREE_MORE.has(name) };
     if (parent) parent.children.push(item);
     model.items.push(item);
     stack.push({ col, item });
@@ -832,6 +836,33 @@ function treePaths(src) {
     }
   }
   return out;
+}
+
+// フォルダの中身をツリー図の文字にする（フォルダ → ツリー図）
+//   root: { name, folder: true, children: [{ name, folder, children }, …] }。more: true の子は「...」（多すぎて省いた印）
+//   フォルダが先、ファイルが後。名前は数字を数として比べる順（2 < 10）
+const TREE_RISKY = /^[\s│├└─┃┣┗━┠┨┝┕┖┬┼|`+\\*•・"「-]|\s$|\s(?:#|\/\/)|<-|←|:::|[:：]|[/\\]$|^(?:classDef|class|style)\s/;
+function treeSource(root, opt = {}) {
+  const head = opt.head || 'ツリー';
+  const coll = typeof Intl !== 'undefined' && Intl.Collator ? new Intl.Collator('ja', { numeric: true, sensitivity: 'base' }) : null;
+  const cmp = (a, b) => (b.folder ? 1 : 0) - (a.folder ? 1 : 0) || (coll ? coll.compare(a.name, b.name) : a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  const quote = (n) => {
+    if (!TREE_RISKY.test(n) && !TREE_MORE.has(n)) return n;
+    if (!n.includes('"')) return `"${n}"`;
+    if (!n.includes('」')) return `「${n}」`;
+    return n;
+  };
+  const lines = [head];
+  const walk = (node, depth) => {
+    const pad = '  '.repeat(depth);
+    if (node.more) { lines.push(`${pad}...`); return; }
+    lines.push(`${pad}${quote(node.name)}${node.folder ? '/' : ''}`);
+    const kids = (node.children || []).filter((c) => !c.more).sort(cmp);
+    kids.forEach((c) => walk(c, depth + 1));
+    if ((node.children || []).some((c) => c.more)) lines.push(`${'  '.repeat(depth + 1)}...`);
+  };
+  walk(root, 0);
+  return lines.join('\n');
 }
 
 // 見た目の設定（テーマ・手書き風・文字の大きさ・余白・読み上げ用の説明）
@@ -3210,7 +3241,7 @@ function render(src, options = {}) {
   return { svg, warnings: [...new Set(warnings)] };
 }
 
-const engine = { render, parse, treePaths, JpUmlError, VERSION };
+const engine = { render, parse, treePaths, treeSource, JpUmlError, VERSION };
 
 // ================================================================ Obsidian プラグイン
 
@@ -3355,6 +3386,14 @@ if (obsidian) {
     onClose() { this.contentEl.empty(); }
   }
 
+  // フォルダを選ぶ画面（名前を打って絞りこむ）
+  class FolderPick extends obsidian.FuzzySuggestModal {
+    constructor(app, onPick) { super(app); this.onPick = onPick; this.setPlaceholder('ツリー図にするフォルダを選んでください'); }
+    getItems() { return this.app.vault.getAllLoadedFiles().filter((f) => f instanceof obsidian.TFolder); }
+    getItemText(f) { return f.isRoot() ? `/（Vault 全体: ${this.app.vault.getName()}）` : f.path; }
+    onChooseItem(f) { this.onPick(f); }
+  }
+
   class JpUmlPlugin extends obsidian.Plugin {
     // ノートと同じフォルダに「ノート名-図N.svg」（タイトルがあれば「ノート名-タイトル.svg」）で保存。同じ名前があれば上書き
     async saveSvg(node, src, el, mdCtx) {
@@ -3422,7 +3461,64 @@ if (obsidian) {
       return { folders, files };
     }
 
+    // フォルダの中身を読んで、ツリー図（```jp_uml ブロック）の文字にする
+    //   .git・.obsidian・.trash・node_modules・.DS_Store は読まない。多すぎるときは途中で「...」にする
+    async treeBlockOf(folderPath) {
+      const adapter = this.app.vault.adapter;
+      const skip = new Set(['.git', this.app.vault.configDir, '.obsidian', '.trash', 'node_modules', '.DS_Store']);
+      const MAX_ITEMS = 500; const MAX_DEPTH = 12;
+      let count = 0; let cut = false;
+      const base = (p) => p.split('/').pop();
+      const read = async (path, depth) => {
+        const kids = [];
+        let ls;
+        try { ls = await adapter.list(path || '/'); } catch (_) { return kids; }
+        const items = [...ls.folders.map((p) => ({ p, folder: true })), ...ls.files.map((p) => ({ p, folder: false }))]
+          .filter((x) => !skip.has(base(x.p)));
+        if (items.length && depth >= MAX_DEPTH) { cut = true; return [{ more: true }]; }
+        // フォルダが先、名前の順（数字は数として）。上限に達したら残りは「...」
+        const coll = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' });
+        items.sort((a, b) => (b.folder ? 1 : 0) - (a.folder ? 1 : 0) || coll.compare(base(a.p), base(b.p)));
+        for (const x of items) {
+          if (count >= MAX_ITEMS) { cut = true; kids.push({ more: true }); break; }
+          count++;
+          kids.push({ name: base(x.p), folder: x.folder, children: x.folder ? await read(x.p, depth + 1) : [] });
+        }
+        return kids;
+      };
+      const isRoot = !folderPath || folderPath === '/';
+      const root = { name: isRoot ? this.app.vault.getName() : base(folderPath), folder: true, children: await read(isRoot ? '' : folderPath, 0) };
+      return { text: `\`\`\`jp_uml\n${treeSource(root)}\n\`\`\`\n`, count, cut };
+    }
+
+    async copyTreeOf(folderPath) {
+      const r = await this.treeBlockOf(folderPath);
+      await navigator.clipboard.writeText(r.text);
+      new obsidian.Notice(`ツリー図をコピーしました（${r.count} 個${r.cut ? '。多いので一部を「...」で省きました' : ''}）`);
+    }
+
     onload() {
+      // ファイル一覧でフォルダを右クリック →「ツリー図としてコピー」
+      this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
+        if (!(file instanceof obsidian.TFolder)) return;
+        menu.addItem((item) => item.setTitle('ツリー図としてコピー').setIcon('folder-tree').onClick(() => this.copyTreeOf(file.path).catch((e) => new obsidian.Notice(`コピーできませんでした（${e && e.message}）`))));
+      }));
+      // コマンド「フォルダからツリー図を挿入」: フォルダを選ぶと、カーソルの位置にツリー図を入れる
+      this.addCommand({
+        id: 'insert-folder-tree',
+        name: 'フォルダからツリー図を挿入',
+        editorCallback: (editor) => {
+          new FolderPick(this.app, async (folder) => {
+            try {
+              const r = await this.treeBlockOf(folder.path);
+              const cur = editor.getCursor();
+              const line = editor.getLine(cur.line);
+              editor.replaceRange(`${line.trim() ? '\n' : ''}${r.text}`, line.trim() ? { line: cur.line, ch: line.length } : cur);
+              if (r.cut) new obsidian.Notice('フォルダの中身が多いので、一部を「...」で省きました');
+            } catch (e) { new obsidian.Notice(`ツリー図を作れませんでした（${e && e.message}）`); }
+          }).open();
+        },
+      });
       this.registerMarkdownCodeBlockProcessor('jp_uml', (src, el, mdCtx) => {
         el.addClass('jp-uml-container');
         try {
