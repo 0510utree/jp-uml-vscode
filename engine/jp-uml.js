@@ -511,8 +511,17 @@ function parse(src) {
     return Object.assign(parseClass(lines, h, dir, fm, warnings), { view: fm.view });
   }
   if (TREE_WORDS.includes(word)) return Object.assign(parseTree(lines, h, fm, warnings), { view: fm.view });
+  if (MIND_WORDS.includes(word)) return Object.assign(parseMindmap(lines, h, fm, warnings), { view: fm.view });
+  if (GANTT_WORDS.includes(word)) return Object.assign(parseGantt(lines, h, fm, warnings), { view: fm.view });
+  if (STATE_WORDS.includes(word) || ER_WORDS.includes(word)) {
+    const dir = dirWord ? ownKey(DIRS, dirWord.toLowerCase()) || ownKey(DIRS, dirWord) : 'TB';
+    if (!dir) throw new JpUmlError(h + 1, `向き「${dirWord}」が読めません（縦 / 横、または TD / LR / BT / RL）`);
+    lines[h] = restOfHead;
+    const m = STATE_WORDS.includes(word) ? parseState(lines, h, dir, fm, warnings) : parseER(lines, h, dir, fm, warnings);
+    return Object.assign(m, { view: fm.view });
+  }
   if (SEQ_WORDS.includes(word)) { lines[h] = restOfHead; return Object.assign(parseSeq(lines, h, fm, warnings), { view: fm.view }); }
-  throw new JpUmlError(h + 1, `最初の行には図の種類（フロー / シーケンス / クラス図 / ツリー、または flowchart / sequenceDiagram / classDiagram / tree）を書いてください（「${lines[h].trim()}」）`);
+  throw new JpUmlError(h + 1, `最初の行には図の種類（フロー / シーケンス / クラス図 / 状態遷移図 / ER図 / ツリー / マインドマップ / ガント、または flowchart / sequenceDiagram / classDiagram / stateDiagram / erDiagram / tree / mindmap / gantt）を書いてください（「${lines[h].trim()}」）`);
 }
 
 // { } で囲んだグループ（jp_uml の拡張）を subgraph … end に直す。行番号が変わらないよう、1行の中で書き換える
@@ -581,6 +590,16 @@ function classLayout(nd, measure) {
   let w = W(name, 1.08);
   for (const a of annot) w = Math.max(w, W(a, (FS - 2) / FS));
   const sec = (list) => (list.length ? { items: list, h: list.length * LH + 10 } : null);
+  if (c.er) {
+    // ER図の箱: 名前と、属性の表（型・名前・キー・説明の列）
+    const ncol = 4; const colW = new Array(ncol).fill(0);
+    for (const a of c.attrs) a.cells.forEach((x, i) => { colW[i] = Math.max(colW[i], x ? W(x, i === 1 && a.key ? 1.08 : 1) : 0); });
+    const gaps = colW.map((cw, i) => (cw && i < ncol - 1 && colW.slice(i + 1).some(Boolean) ? 14 : 0));
+    const tw = colW.reduce((x, y) => x + y, 0) + gaps.reduce((x, y) => x + y, 0);
+    const hH0 = 8 + LH + 8;
+    const A = c.attrs.length ? { items: c.attrs, h: c.attrs.length * LH + 10, colW, gaps } : null;
+    return { w: Math.max(Math.max(w, tw) + 24, 90), h: hH0 + (A ? A.h : 0), hH: hH0, name, annot: [], alh, abstract: false, attrs: A, methods: null };
+  }
   const attrs = sec(c.attrs); const methods = sec(c.methods);
   for (const m of [...c.attrs, ...c.methods]) w = Math.max(w, W(m.text) + 4);
   const hH = 8 + annot.length * alh + LH + 8;
@@ -702,6 +721,565 @@ function parseClass(lines, h, dir, fm, warnings) {
   for (const st of model.styles) { const n = model.nodes.get(st.target); if (n) n.style = Object.assign(n.style || {}, st.st); else warnings.push(`${st.ln}行目: style の対象「${st.target}」が見つかりません`); }
   model.styles = [];
   return model;
+}
+
+// ================================================================ 解析: 状態遷移図（Mermaid の stateDiagram）
+//
+// 書き方を、同じ行のままフローチャートの文に置きかえて、フローチャートとして描く（行番号はそのまま）
+//   [*] --> 待機          開始（黒丸）から
+//   待機 --> 処理中 : 開始  ラベル付きの遷移
+//   処理中 --> [*]        終了（二重丸）へ
+//   state "長い名前" as A   表示名     A : 説明   名前の下に説明
+//   state 処理中 { … }    入れ子の状態（枠）     state 分岐 <<choice>>  <<fork>>  <<join>>
+//   note right of A : メモ（note … end note で複数行）
+const STATE_WORDS = ['stateDiagram', 'stateDiagram-v2', '状態', '状態図', '状態遷移図', '状態遷移'];
+function parseState(lines, h, dir, fm, warnings) {
+  const ID = '[\\p{L}\\p{N}_・]+';
+  const q = (s) => `"${String(s).replace(/"/g, '#quot;')}"`;
+  const scopes = ['']; // 入れ子の状態の名前（[*] は入れ子ごとに別の黒丸）
+  const declared = new Set(); const info = new Map(); const kinds = new Map();
+  const notes = []; let noteBuf = null;
+  const isStyleName = (w) => !!presetOf(w) || /^(classDef|class|style)$/.test(w);
+  const pseudo = (side) => {
+    const sc = scopes[scopes.length - 1];
+    const id = `__${side}${sc ? `_${sc}` : ''}`;
+    if (declared.has(id)) return id;
+    declared.add(id);
+    return `${id}@{ shape: ${side === 'start' ? 'sm-circ' : 'fr-circ'} }`;
+  };
+  // 状態を1つ使う。はじめて出てきたときは、角の丸い四角として書く
+  const use = (id) => {
+    if (declared.has(id) || kinds.get(id) === 'composite') return id; // 入れ子の状態は枠（subgraph）として描く
+    declared.add(id);
+    const k = kinds.get(id);
+    if (k === 'choice') return `${id}@{ shape: diam, label: " " }`;
+    if (k === 'fork') return `${id}@{ shape: fork }`;
+    const inf = info.get(id) || {};
+    return `${id}(${q([inf.label || id, ...(inf.desc || [])].join('<br>'))})`;
+  };
+  const relabel = (id) => { const inf = info.get(id) || {}; return `${id}(${q([inf.label || id, ...(inf.desc || [])].join('<br>'))})`; };
+  // 先に、表示名・説明・種類を集めておく（後ろで書かれていても、最初に出てきたところで使えるように）
+  for (let i = h + 1; i < lines.length; i++) {
+    const t = lines[i].trim(); let m;
+    if ((m = new RegExp(`^state\\s+"([^"]*)"\\s+as\\s+(${ID})`, 'u').exec(t))) { const inf = info.get(m[2]) || {}; inf.label = m[1]; info.set(m[2], inf); }
+    else if ((m = new RegExp(`^state\\s+(${ID})\\s*<<\\s*(choice|fork|join)\\s*>>`, 'u').exec(t))) kinds.set(m[1], m[2] === 'choice' ? 'choice' : 'fork');
+    else if ((m = new RegExp(`^state\\s+(?:"[^"]*"\\s+as\\s+)?(${ID})\\s*\\{`, 'u').exec(t))) kinds.set(m[1], 'composite');
+    else if ((m = new RegExp(`^(${ID})\\s*[:：]\\s*(.+)$`, 'u').exec(t)) && !isStyleName(m[1]) && !/-->/.test(t)) {
+      const inf = info.get(m[1]) || {}; (inf.desc = inf.desc || []).push(m[2].trim()); info.set(m[1], inf);
+    }
+  }
+  const out = lines.slice();
+  out[h] = '';
+  for (let i = h + 1; i < lines.length; i++) {
+    const ln = i + 1; const raw = lines[i]; const t = raw.trim().replace(/;\s*$/, '');
+    let m;
+    if (noteBuf) {
+      if (/^end\s*note$/i.test(t)) { notes.push({ ...noteBuf, text: noteBuf.buf.join('\n') }); noteBuf = null; } else noteBuf.buf.push(t);
+      out[i] = ''; continue;
+    }
+    if (!t || /^%%/.test(t)) { out[i] = ''; continue; }
+    if (/^(direction|向き)\s/.test(t) || /^(classDef|class|style|linkStyle)\b/.test(t)) { out[i] = t; continue; }
+    if ((m = /^(?:note|メモ)\s+(right|left|over|右|左)\s+of\s+(\S+)\s*(?:[:：]\s*(.*))?$/.exec(t))) {
+      const side = /left|左/.test(m[1]) ? 'left' : 'right';
+      if (m[3] != null) notes.push({ target: m[2], side, text: m[3], ln }); else noteBuf = { target: m[2], side, buf: [], ln };
+      out[i] = ''; continue;
+    }
+    if ((m = new RegExp(`^state\\s+(?:"([^"]*)"\\s+as\\s+)?(${ID})\\s*(?:<<[^>]*>>)?\\s*(\\{)?\\s*$`, 'u').exec(t))) {
+      const id = m[2];
+      if (m[3]) {
+        const inf = info.get(id) || {};
+        out[i] = `subgraph ${id} [${q([inf.label || id, ...(inf.desc || [])].join('<br>'))}]`;
+        declared.add(id); scopes.push(id);
+      } else out[i] = declared.has(id) ? '' : use(id);
+      continue;
+    }
+    if (t === '}') {
+      if (scopes.length <= 1) throw new JpUmlError(ln, '対応する { がない } です');
+      scopes.pop(); out[i] = 'end'; continue;
+    }
+    if (t === '--') { out[i] = ''; continue; } // 並行する領域の区切り（区切り線は描かない）
+    if ((m = new RegExp(`^(\\[\\*\\]|${ID})(:::[\\p{L}\\p{N}_-]+)?\\s*(-->|->)\\s*(\\[\\*\\]|${ID})(:::[\\p{L}\\p{N}_-]+)?\\s*(?:[:：]\\s*(.*))?$`, 'u').exec(t))) {
+      const a = m[1] === '[*]' ? pseudo('start') : use(m[1]);
+      const b = m[4] === '[*]' ? pseudo('end') : use(m[4]);
+      out[i] = `${a}${m[2] || ''} -->${m[6] ? `|${q(m[6].trim())}|` : ''} ${b}${m[5] || ''}`;
+      continue;
+    }
+    if ((m = new RegExp(`^(${ID})\\s*[:：]\\s*(.+)$`, 'u').exec(t)) && !isStyleName(m[1])) {
+      // 説明（先に集めてある）。まだ出てきていなければ、ここで状態として書く
+      out[i] = declared.has(m[1]) ? relabel(m[1]) : use(m[1]); continue;
+    }
+    if ((m = new RegExp(`^(${ID})(:::[\\p{L}\\p{N}_-]+)?$`, 'u').exec(t))) { out[i] = `${declared.has(m[1]) ? m[1] : use(m[1])}${m[2] || ''}`; continue; }
+    // 色の行（赤: A B）などは、フローチャートと同じ
+    out[i] = t;
+  }
+  if (scopes.length > 1) throw new JpUmlError(lines.length, `状態「${scopes[scopes.length - 1]}」の { が閉じていません（} で閉じてください）`);
+  if (noteBuf) throw new JpUmlError(noteBuf.ln, 'note が閉じていません（end note で閉じてください）');
+  const model = parseFlow(out, h, dir, fm, warnings);
+  model.kind = 'state';
+  model.opt.yesNo = false;
+  for (const e of model.edges) if (e.label) e.label = e.label; // ラベルはそのまま
+  // メモ: 状態の横に、点線でつないだメモ
+  notes.forEach((n, k) => {
+    if (!model.nodes.has(n.target)) { warnings.push(`${n.ln}行目: メモの相手「${n.target}」が見つかりません`); return; }
+    const id = `__statenote${k}`;
+    const target = model.nodes.get(n.target);
+    model.nodes.set(id, { id, label: labelText(n.text.replace(/\\n/g, '\n')), shape: 'note', classes: [], cluster: target.cluster || null, declared: true, explicitLabel: true, line: n.ln });
+    const e = { from: id, to: n.target, line: 'dotted', head: 'none', tail: 'none', len: 1, invisible: false, label: null, id: null, classes: [], style: {}, lineNo: n.ln, meta: { curve: 'linear' } };
+    if (n.side === 'right') Object.assign(e, { from: n.target, to: id });
+    model.edges.push(e);
+  });
+  return model;
+}
+
+// ================================================================ 解析: ER図（Mermaid の erDiagram）
+//
+//   ER図
+//   顧客 ||--o{ 注文 : する          関係（左右の印は、その側の数）
+//   顧客 {                          属性: 型 名前 [PK, FK, UK] ["説明"]
+//     string 名前 PK
+//     string メール UK "連絡先"
+//   }
+//   印: ||  ちょうど1   |o / o|  0か1   }| / |{  1以上   }o / o{  0以上。 -- は実線（識別）、.. は点線（非識別）
+const ER_WORDS = ['erDiagram', 'ER図', 'er図', 'ER', 'ＥＲ図'];
+const ER_LEFT = { '||': 'er-one', '|o': 'er-zone', '}|': 'er-many1', '}o': 'er-many0' };
+const ER_RIGHT = { '||': 'er-one', 'o|': 'er-zone', '|{': 'er-many1', 'o{': 'er-many0' };
+function parseER(lines, h, dir, fm, warnings) {
+  const fc = fm.cfg.er || fm.cfg.flowchart || {};
+  const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : undefined);
+  const model = {
+    type: 'flow', kind: 'er', dir, title: fm.title, warnings,
+    opt: { gap: num(fc.nodeSpacing) || 56, rankGap: num(fc.rankSpacing) || 72, curve: curveOf(fc.curve || fm.cfg.curve, 0, warnings), yesNo: false },
+    nodes: new Map(), edges: [], clusters: new Map(), classDefs: {}, classAssign: [], styles: [], linkStyles: [], sames: [], links: [], metaStmts: [],
+  };
+  const ID = '[\\p{L}\\p{N}_・-]+';
+  const ent = (id, ln) => {
+    let n = model.nodes.get(id);
+    if (!n) {
+      n = { id, label: id, shape: 'classbox', classes: [], cluster: null, declared: true, line: ln, cls: { annot: [], attrs: [], methods: [], generic: null, er: true } };
+      model.nodes.set(id, n);
+    }
+    return n;
+  };
+  const attr = (n, t, ln) => {
+    const m = /^(\S+)\s+(\S+)((?:\s+(?:PK|FK|UK)(?:\s*,\s*(?:PK|FK|UK))*)?)\s*(?:"([^"]*)")?$/.exec(t);
+    if (!m) throw new JpUmlError(ln, `属性「${t}」が読めません（型 名前 [PK/FK/UK] ["説明"] の形で書きます）`);
+    n.cls.attrs.push({ cells: [genericText(m[1]), m[2], m[3].replace(/\s+/g, '').replace(/,/g, ', '), m[4] || ''], key: /PK/.test(m[3]), text: '' });
+  };
+  const REL = new RegExp(`^(${ID})\\s*(\\|\\||\\|o|\\}\\||\\}o)(--|\\.\\.)(\\|\\||o\\||\\|\\{|o\\{)\\s*(${ID})\\s*(?:[:：]\\s*(.*))?$`, 'u');
+  let block = null;
+  for (let idx = h; idx < lines.length; idx++) {
+    const ln = idx + 1;
+    const t = lines[idx].trim().replace(/;\s*$/, '');
+    if (!t) continue;
+    let m;
+    if (block) {
+      if (t === '}') { block = null; continue; }
+      attr(block, t, ln); continue;
+    }
+    const word = t.split(/\s+/)[0];
+    if (word === 'direction' || word === '向き') {
+      const d = t.split(/\s+/)[1] || ''; const dd = ownKey(DIRS, d.toLowerCase()) || ownKey(DIRS, d);
+      if (!dd) throw new JpUmlError(ln, `向き「${d}」が読めません（縦 / 横、または TB / LR / BT / RL）`);
+      model.dir = dd;
+    } else if ((m = new RegExp(`^(${ID})(?:\\s*\\[\\s*"?([^"\\]]*)"?\\s*\\])?(?::::(\\S+))?\\s*\\{\\s*(.*)$`, 'u').exec(t))) {
+      const n = ent(m[1], ln);
+      if (m[2]) n.label = labelText(m[2]);
+      if (m[3]) n.classes.push(m[3]);
+      const rest = m[4].trim();
+      if (rest.endsWith('}')) { const body = rest.slice(0, -1).trim(); if (body) attr(n, body, ln); } else { if (rest) attr(n, rest, ln); block = n; }
+    } else if ((m = REL.exec(t))) {
+      const [, a, lm, ll, rm, b, text] = m;
+      ent(a, ln); ent(b, ln);
+      const label = text ? labelText(text.trim()) : null;
+      model.edges.push({ from: a, to: b, line: ll === '..' ? 'dotted' : 'normal', head: ER_RIGHT[rm], tail: ER_LEFT[lm], len: 1, invisible: false, label, id: null, classes: [], style: {}, lineNo: ln, meta: { curve: 'linear' } });
+    } else if ((/^(classDef|class|style)\b/.test(word) || COLOR_LINE.test(t)) && parseStyleLine(t, ln, model)) {
+      // 色はフローチャートと同じ
+    } else if ((m = new RegExp(`^(${ID})(?:\\s*\\[\\s*"?([^"\\]]*)"?\\s*\\])?(?::::(\\S+))?$`, 'u').exec(t))) {
+      const n = ent(m[1], ln); if (m[2]) n.label = labelText(m[2]); if (m[3]) n.classes.push(m[3]);
+    } else {
+      throw new JpUmlError(ln, `「${t}」が読めません（関係は 顧客 ||--o{ 注文 : する、属性は 顧客 { string 名前 PK } の形で書きます）`);
+    }
+  }
+  if (block) throw new JpUmlError(lines.length, `「${block.id}」の { が閉じていません（} で閉じてください）`);
+  for (const a of model.classAssign) for (const t of a.targets) { const n = model.nodes.get(t); if (n) n.classes.push(a.cls); else warnings.push(`${a.ln}行目: 「${t}」が見つかりません`); }
+  model.classAssign = [];
+  for (const st of model.styles) { const n = model.nodes.get(st.target); if (n) n.style = Object.assign(n.style || {}, st.st); else warnings.push(`${st.ln}行目: style の対象「${st.target}」が見つかりません`); }
+  model.styles = [];
+  return model;
+}
+
+// ================================================================ マインドマップ（Mermaid の mindmap）
+//
+//   マインドマップ
+//   旅行の計画          ← 最初の行が中心
+//     行き先            ← 字下げで枝
+//       京都
+//       大阪 :::赤
+//     持ち物
+//   形: [四角] (角丸) ((丸)) {{六角形}} ))爆発(( )雲(  名前を付けるときは id[文字]。::icon(fa fa-book) で前の行にアイコン
+//   色: 行末の :::赤、または下に「赤: 行き先」（枝の名前で指定。その枝の先も同じ色になる）
+const MIND_WORDS = ['mindmap', 'マインドマップ', 'マインド'];
+const MIND_SHAPES = [['((', '))', 'circle'], ['))', '((', 'bang'], ['{{', '}}', 'hexagon'], ['(', ')', 'round'], [')', '(', 'cloud'], ['[', ']', 'box']];
+const MIND_COLORS = ['blue', 'orange', 'green', 'purple', 'pink', 'teal', 'red', 'gold', 'sky', 'brown'];
+function parseMindmap(lines, h, fm, warnings) {
+  const model = { type: 'mindmap', title: fm.title, root: null, nodes: [], classDefs: {}, classAssign: [], styles: [], warnings };
+  const stack = [];
+  for (let i = h + 1; i < lines.length; i++) {
+    const raw = lines[i]; const t = raw.trim(); const ln = i + 1;
+    if (!t) continue;
+    let m;
+    if (/^(classDef|class|style)\s/.test(t) && parseStyleLine(t, ln, model)) continue;
+    if ((m = /^([\p{L}\p{N}_-]+)\s*[:：]\s*(.+)$/u.exec(t)) && (presetOf(m[1]) || ownKey(model.classDefs, m[1])) && raw.search(/\S/) <= (model.nodes[0] ? model.nodes[0].col : 0)) {
+      for (const x of m[2].split(/[\s,、，]+/).filter(Boolean)) model.classAssign.push({ targets: [x], cls: m[1], ln });
+      continue;
+    }
+    if ((m = /^::icon\((.*)\)$/.exec(t))) {
+      const last = model.nodes[model.nodes.length - 1];
+      if (!last) throw new JpUmlError(ln, '::icon の前に項目を書いてください');
+      const nm = m[1].trim().split(/\s+/).pop().replace(/^(?:fa[bsrlk]?\s+)?fa-/, '');
+      last.icon = /:/.test(m[1]) ? m[1].trim() : `fa:${nm}`;
+      continue;
+    }
+    if (/^:::/.test(t)) { const last = model.nodes[model.nodes.length - 1]; if (last) last.classes.push(...t.slice(3).trim().split(/\s+/)); continue; }
+    let col = 0; for (const c of raw.slice(0, raw.search(/\S/))) col += c === '\t' ? 4 : 1;
+    let s = t; const classes = [];
+    s = s.replace(/\s*:::([\p{L}\p{N}_ -]+)$/u, (_, c) => { classes.push(...c.trim().split(/\s+/)); return ''; });
+    let id = null; let shape = null; let text = s;
+    for (const [a, b, sh] of MIND_SHAPES) {
+      const k = s.indexOf(a);
+      if (k >= 0 && s.endsWith(b) && s.length >= k + a.length + b.length && /^[\p{L}\p{N}_-]*$/u.test(s.slice(0, k))) {
+        id = s.slice(0, k) || null; shape = sh; text = s.slice(k + a.length, s.length - b.length); break;
+      }
+    }
+    const label = labelText(text);
+    while (stack.length && stack[stack.length - 1].col >= col) stack.pop();
+    const parent = stack.length ? stack[stack.length - 1] : null;
+    if (!parent && model.root) throw new JpUmlError(ln, `中心は1つだけです（「${t}」は、中心「${plainText(model.root.label)}」より右に字下げしてください）`);
+    const nd = { id: id || plainText(label), label, shape, classes, col, parent, children: [], depth: parent ? parent.depth + 1 : 0, ln, icon: null };
+    if (parent) parent.children.push(nd); else model.root = nd;
+    model.nodes.push(nd); stack.push(nd);
+  }
+  if (!model.root) throw new JpUmlError(h + 1, '中心になる項目がありません（2行目に中心、その下に字下げして枝を書きます）');
+  for (const a of model.classAssign) for (const t of a.targets) {
+    const hit = model.nodes.filter((n) => n.id === t || plainText(n.label) === t);
+    if (hit.length) hit.forEach((n) => n.named = (n.named || []).concat(a.cls)); else warnings.push(`${a.ln}行目: 「${t}」が見つかりません`);
+  }
+  for (const st of model.styles) {
+    const hit = model.nodes.filter((n) => n.id === st.target || plainText(n.label) === st.target);
+    if (hit.length) hit.forEach((n) => { n.own = Object.assign(n.own || {}, st.st); }); else warnings.push(`${st.ln}行目: style の対象「${st.target}」が見つかりません`);
+  }
+  model.classAssign = []; model.styles = [];
+  return model;
+}
+
+function renderMindmap(model, measure) {
+  const HG = 44; const VG = 10; const MAXW = 200;
+  const root = model.root;
+  // 色: 1段目の枝ごとに色を変え、その先も同じ色。名前で指定した色は、その項目から先に効く
+  const colorOf = (cls) => { for (let k = cls.length - 1; k >= 0; k--) { const t = toneOf(cls[k]); if (t) return PALETTE[t.p]; } return null; };
+  root.children.forEach((c, k) => { c.branch = PALETTE[MIND_COLORS[k % MIND_COLORS.length]]; });
+  const walk = (n, inherited) => {
+    const cls = [...(n.named || []), ...n.classes];
+    n.st = resolveStyle(model, cls, n.own, n.ln, model.warnings);
+    n.color = colorOf(cls) || (n.own && n.own.stroke) || n.branch || inherited || null;
+    n.children.forEach((c) => walk(c, n.color && n.depth > 0 ? n.color : c.branch));
+  };
+  walk(root, null);
+  // 大きさ
+  for (const n of model.nodes) {
+    const fs = n.depth === 0 ? FS + 4 : n.depth === 1 ? FS + 1 : FS;
+    const tb = textBlock(n.label, MAXW, measure, fs);
+    const iconW = n.icon ? fs * 1.2 + 4 : 0;
+    n.fs = fs; n.lines = tb.lines;
+    const padX = n.depth === 0 ? 22 : n.depth === 1 || n.shape ? 14 : 4;
+    const padY = n.depth === 0 ? 14 : n.depth === 1 || n.shape ? 8 : 4;
+    n.tw = tb.w + iconW; n.w = n.tw + padX * 2; n.h = tb.h + padY * 2;
+    if (n.shape === 'circle' || n.depth === 0 && n.shape === 'circle') { const d = Math.max(n.w, n.h); n.w = d; n.h = d; }
+    if (n.shape === 'hexagon') n.w += n.h * 0.4;
+    if (n.shape === 'cloud' || n.shape === 'bang') { n.w += 16; n.h += 10; }
+  }
+  // 左右に分ける: 葉の数が半分ずつになるように、前から右へ、残りを左へ
+  const leaves = (n) => (n.children.length ? n.children.reduce((a, c) => a + leaves(c), 0) : 1);
+  const total = root.children.reduce((a, c) => a + leaves(c), 0);
+  let acc = 0;
+  root.children.forEach((c) => { const l = leaves(c); c.side = root.children.length < 3 || acc + l / 2 <= total / 2 ? 1 : -1; if (root.children.length === 2 && c === root.children[1]) c.side = -1; acc += l; });
+  const setSide = (n, sd) => { n.side = sd; n.children.forEach((c) => setSide(c, sd)); };
+  root.children.forEach((c) => setSide(c, c.side));
+  // 高さ（子の高さの合計）と、上下の位置
+  const span = (n) => { n.span = n.children.length ? Math.max(n.h, n.children.reduce((a, c) => a + span(c), 0) + VG * (n.children.length - 1)) : n.h; return n.span; };
+  const place = (kids, x0, top, sd) => {
+    let y = top;
+    for (const c of kids) {
+      c.cx = sd > 0 ? x0 + c.w / 2 : x0 - c.w / 2;
+      c.cy = y + c.span / 2;
+      const inner = c.children.reduce((a, k) => a + k.span, 0) + VG * Math.max(0, c.children.length - 1);
+      place(c.children, sd > 0 ? c.cx + c.w / 2 + HG : c.cx - c.w / 2 - HG, c.cy - inner / 2, sd);
+      y += c.span + VG;
+    }
+  };
+  root.cx = 0; root.cy = 0;
+  for (const sd of [1, -1]) {
+    const kids = root.children.filter((c) => c.side === sd);
+    kids.forEach(span);
+    const tot = kids.reduce((a, c) => a + c.span, 0) + VG * Math.max(0, kids.length - 1);
+    place(kids, sd * (root.w / 2 + HG * 1.4), -tot / 2, sd);
+  }
+  // 描く
+  const edges = []; const shapes = [];
+  const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+  for (const n of model.nodes) {
+    box.x0 = Math.min(box.x0, n.cx - n.w / 2); box.x1 = Math.max(box.x1, n.cx + n.w / 2);
+    box.y0 = Math.min(box.y0, n.cy - n.h / 2); box.y1 = Math.max(box.y1, n.cy + n.h / 2);
+    if (n.parent) {
+      const p = n.parent; const sd = n.side;
+      const sx = p.depth === 0 ? p.cx + sd * p.w / 2 * 0.85 : p.cx + sd * p.w / 2; const sy = p.depth === 0 || p.shape || p.depth === 1 ? p.cy : p.cy + p.h / 2 - 2;
+      const ex = n.cx - sd * n.w / 2; const ey = n.depth === 1 || n.shape ? n.cy : n.cy + n.h / 2 - 2;
+      const mx = (sx + ex) / 2;
+      const wdt = n.depth === 1 ? 3.2 : n.depth === 2 ? 2 : 1.4;
+      edges.push(`<path class="jp-uml-mind-edge" d="M${f1(sx)},${f1(sy)} C${f1(mx)},${f1(sy)} ${f1(mx)},${f1(ey)} ${f1(ex)},${f1(ey)}"${styleAttr({ stroke: n.color, 'stroke-width': wdt })}/>`);
+    }
+    const st = n.st || {};
+    const c = n.color; const l = n.cx - n.w / 2; const r = n.cx + n.w / 2; const t = n.cy - n.h / 2; const b = n.cy + n.h / 2;
+    const fill = st.fill || (n.depth === 0 ? null : c ? `${c}24` : null); const stroke = st.stroke || c;
+    const sa = styleAttr({ fill, stroke, 'stroke-width': st.width || (n.depth === 0 ? 2 : 1.5) });
+    const shape = n.shape || (n.depth === 0 ? 'round' : n.depth === 1 ? 'pill' : 'under');
+    let svg = '';
+    if (shape === 'circle') svg = `<circle class="jp-uml-node" cx="${f1(n.cx)}" cy="${f1(n.cy)}" r="${f1(n.w / 2)}"${sa}/>`;
+    else if (shape === 'hexagon') { const k = n.h / 2 * 0.8; svg = `<polygon class="jp-uml-node" points="${[[l + k, t], [r - k, t], [r, n.cy], [r - k, b], [l + k, b], [l, n.cy]].map((p) => p.map(f1).join(',')).join(' ')}"${sa}/>`; }
+    else if (shape === 'cloud') {
+      const bumps = Math.max(3, Math.round(n.w / 26)); let d = `M${f1(l + 8)},${f1(b - 4)}`;
+      const step = (n.w - 16) / bumps;
+      for (let k = 0; k < bumps; k++) d += ` q${f1(step / 2)},${f1(10)} ${f1(step)},0`;
+      d += ` q12,0 8,${f1(-(n.h - 8) / 2)} q4,${f1(-(n.h - 8) / 2)} -8,${f1(-(n.h - 8) / 2)}`;
+      for (let k = 0; k < bumps; k++) d += ` q${f1(-step / 2)},-10 ${f1(-step)},0`;
+      d += ` q-12,0 -8,${f1((n.h - 8) / 2)} q-4,${f1((n.h - 8) / 2)} 8,${f1((n.h - 8) / 2)} Z`;
+      svg = `<path class="jp-uml-node" d="${d}"${sa}/>`;
+    } else if (shape === 'bang') {
+      const pts = []; const N = 16;
+      for (let k = 0; k < N; k++) { const a = (k / N) * Math.PI * 2; const rr = k % 2 ? 0.78 : 1; pts.push([n.cx + Math.cos(a) * n.w / 2 * rr, n.cy + Math.sin(a) * n.h / 2 * rr]); }
+      svg = `<polygon class="jp-uml-node" points="${pts.map((p) => p.map(f1).join(',')).join(' ')}"${sa}/>`;
+    } else if (shape === 'under') {
+      svg = `<path class="jp-uml-mind-edge" d="M${f1(l)},${f1(b - 2)} H${f1(r)}"${styleAttr({ stroke: c, 'stroke-width': n.depth === 2 ? 2 : 1.4 })}/>`;
+    } else {
+      const rx = shape === 'box' ? 3 : shape === 'pill' ? n.h / 2 : 10;
+      svg = `<rect class="jp-uml-node${n.depth === 0 ? ' jp-uml-mind-root' : ''}" x="${f1(l)}" y="${f1(t)}" width="${f1(n.w)}" height="${f1(n.h)}" rx="${f1(rx)}"${sa}/>`;
+    }
+    const textSt = { text: st.text || (n.depth >= 2 && !n.shape && c ? null : null), bold: n.depth <= 1 || st.bold, italic: st.italic, fontSize: n.fs !== FS ? n.fs : null };
+    let tx = n.cx;
+    if (n.icon) {
+      const isz = n.fs * 1.1; const startX = n.cx - n.tw / 2;
+      svg += iconSvg(n.icon, startX, n.cy - isz / 2, isz, c);
+      tx = n.cx + (n.fs * 1.2 + 4) / 2;
+    }
+    svg += textSvg(n.lines, tx, n.depth >= 2 && !n.shape ? n.cy - 1 : n.cy, textSt);
+    shapes.push(svg);
+  }
+  return wrapSvg(edges.join('') + shapes.join(''), box, model);
+}
+
+// ================================================================ ガントチャート（Mermaid の gantt）
+//
+//   ガント
+//   title 開発の日程
+//   dateFormat YYYY-MM-DD        日付の書き方（省略時は YYYY-MM-DD。2026/12/1 や 12/1 も読める）
+//   excludes weekends            土日を数えない（除外日: 2026-12-25 のように日付も書ける）
+//   section 設計                  まとまり（「## 設計」でもよい）
+//   要件定義 :done, a1, 2026-12-01, 5d     状態, ID, 開始, 期間（5d / 5日 / 2w / 2週）または終了日
+//   画面設計 :active, a2, after a1, 3d     after ID で前の作業のあと
+//   レビュー :milestone, m1, after a2, 0d  マイルストーン（◆）
+//   実装 : 12/10〜12/20                     「開始〜終了」でも書ける
+//   状態: done 完了 / active 進行中 / crit 重要（赤） / milestone マイルストーン
+const GANTT_WORDS = ['gantt', 'ガント', 'ガントチャート', '日程表', '工程表'];
+const GANTT_TAGS = { done: 'done', 完了: 'done', 済: 'done', active: 'active', 進行中: 'active', 作業中: 'active', crit: 'crit', 重要: 'crit', milestone: 'milestone', マイルストーン: 'milestone', 節目: 'milestone' };
+const DAY = 86400000;
+function parseGantt(lines, h, fm, warnings) {
+  const model = { type: 'gantt', title: fm.title, sections: [], tasks: [], excludes: { weekends: false, days: new Set() }, classDefs: {}, classAssign: [], styles: [], warnings, today: true };
+  let fmt = 'YYYY-MM-DD'; let section = null; let lastEnd = null; let lastYear = null;
+  const byId = new Map();
+  const parseDate = (s, ln) => {
+    s = s.trim();
+    let m;
+    if ((m = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(s))) { lastYear = +m[1]; return Date.UTC(+m[1], +m[2] - 1, +m[3]); }
+    if ((m = /^(\d{1,2})[-/月](\d{1,2})日?$/.exec(s))) {
+      const y = lastYear || new Date().getFullYear();
+      return Date.UTC(y, +m[1] - 1, +m[2]);
+    }
+    if (fmt !== 'YYYY-MM-DD' && (m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(s))) {
+      lastYear = +m[3];
+      return /^DD/.test(fmt) ? Date.UTC(+m[3], +m[2] - 1, +m[1]) : Date.UTC(+m[3], +m[1] - 1, +m[2]);
+    }
+    throw new JpUmlError(ln, `日付「${s}」が読めません（2026-12-01、2026/12/1、12/1 のように書きます）`);
+  };
+  const isOff = (t) => { const d = new Date(t).getUTCDay(); return model.excludes.weekends && (d === 0 || d === 6) || model.excludes.days.has(t); };
+  // 期間（日数）を足す。土日などを除くときは、作業する日だけを数える
+  const addDays = (start, n) => {
+    if (!model.excludes.weekends && !model.excludes.days.size) return start + n * DAY;
+    let t = start; let left = n;
+    while (left > 0) { if (!isOff(t)) left--; t += DAY; }
+    return t;
+  };
+  const duration = (s) => {
+    const m = /^(\d+(?:\.\d+)?)\s*(d|日|w|週|週間|h|時間)?$/.exec(s.trim());
+    if (!m) return null;
+    const n = +m[1]; const u = m[2] || 'd';
+    return /^(w|週|週間)$/.test(u) ? n * 7 : /^(h|時間)$/.test(u) ? n / 24 : n;
+  };
+  for (let i = h + 1; i < lines.length; i++) {
+    const t = lines[i].trim(); const ln = i + 1;
+    if (!t) continue;
+    let m;
+    if ((m = /^(?:title|タイトル)\s*[:：]?\s+(.+)$/.exec(t))) { model.title = labelText(m[1]); continue; }
+    if ((m = /^dateFormat\s+(\S+)/.exec(t))) { fmt = m[1]; continue; }
+    if (/^(axisFormat|tickInterval|weekday|todayMarker|displayMode|inclusiveEndDates|topAxis)\b/.test(t)) {
+      if (/^todayMarker\s+off/.test(t)) model.today = false;
+      continue;
+    }
+    if ((m = /^(?:excludes|除外|休み)\s*[:：]?\s+(.+)$/.exec(t))) {
+      for (const x of m[1].split(/[\s,、]+/).filter(Boolean)) {
+        if (/^(weekends?|土日|週末)$/i.test(x)) model.excludes.weekends = true;
+        else if (/^\d/.test(x)) model.excludes.days.add(parseDate(x, ln));
+      }
+      continue;
+    }
+    if ((m = /^(?:section|セクション|##)\s+(.+)$/.exec(t))) { section = { name: labelText(m[1]), tasks: [] }; model.sections.push(section); continue; }
+    if (/^(classDef|class|style)\s/.test(t) && parseStyleLine(t, ln, model)) continue;
+    if ((m = /^([\p{L}\p{N}_-]+)\s*[:：]\s*(.+)$/u.exec(t)) && (presetOf(m[1]) || ownKey(model.classDefs, m[1])) && !/\d/.test(m[2])) {
+      for (const x of m[2].split(/[\s,、，]+/).filter(Boolean)) model.classAssign.push({ targets: [x], cls: m[1], ln });
+      continue;
+    }
+    // 作業の行: 名前 : 項目, 項目, …
+    const c = t.search(/\s[:：]\s?|[:：]\s/);
+    const ci = c >= 0 ? c : t.search(/[:：]/);
+    if (ci < 0) throw new JpUmlError(ln, `「${t}」が読めません（作業は「名前 : 開始, 期間」、まとまりは「section 名前」の形で書きます）`);
+    let name = t.slice(0, ci).trim(); let rest = t.slice(ci).replace(/^\s*[:：]\s*/, '');
+    const classes = [];
+    rest = rest.replace(/\s*:::([\p{L}\p{N}_-]+)\s*$/u, (_, x) => { classes.push(x); return ''; });
+    const task = { name: labelText(name), tags: new Set(), id: null, start: null, end: null, after: [], until: null, ln, classes, section };
+    let parts = rest.split(/\s*[,、，]\s*/).filter((x) => x !== '');
+    // 「開始〜終了」
+    const range = parts.length && /[〜~]|\s-\s/.test(parts[parts.length - 1]) ? parts.pop().split(/\s*(?:[〜~]|\s-\s)\s*/) : null;
+    while (parts.length && ownKey(GANTT_TAGS, parts[0])) task.tags.add(GANTT_TAGS[parts.shift()]);
+    // 項目の数で決める（Mermaid と同じ）: ID, 開始, 期間 ／ 開始, 期間 ／ 期間（前の作業のあと）。「開始〜終了」のときは ID だけ前に書ける
+    let startPart = null; let endPart = null;
+    if (range) { if (parts.length) task.id = parts.shift(); [startPart, endPart] = range; }
+    else if (parts.length >= 3) { task.id = parts.shift(); [startPart, endPart] = parts; }
+    else if (parts.length === 2) [startPart, endPart] = parts;
+    else if (parts.length === 1) [endPart] = parts;
+    const resolveStart = (sp) => {
+      if (!sp) return lastEnd;
+      let mm;
+      if ((mm = /^after\s+(.+)$/.exec(sp))) {
+        const ids = mm[1].trim().split(/\s+/);
+        let mx = null;
+        for (const id of ids) { const o = byId.get(id); if (!o) throw new JpUmlError(ln, `after の「${id}」が見つかりません（その作業に ID を付けてください: 名前 :${id}, 12/1, 3d）`); mx = mx == null ? o.end : Math.max(mx, o.end); }
+        return mx;
+      }
+      return parseDate(sp, ln);
+    };
+    task.start = resolveStart(startPart);
+    if (task.start == null) throw new JpUmlError(ln, `「${plainText(task.name)}」の開始日がありません（最初の作業は 開始日 を書いてください）`);
+    // 土日などから始まるときは、次の作業日にずらす
+    if (model.excludes.weekends || model.excludes.days.size) while (isOff(task.start)) task.start += DAY;
+    if (endPart == null) throw new JpUmlError(ln, `「${plainText(task.name)}」の期間か終了日がありません（例: 3d、5日、2w、12/20）`);
+    const dur = duration(endPart);
+    if (dur != null) { task.end = dur === 0 ? task.start : addDays(task.start, dur); task.days = dur; }
+    else if (/^until\s+(\S+)/.test(endPart)) { const o = byId.get(endPart.split(/\s+/)[1]); if (!o) throw new JpUmlError(ln, `until の「${endPart.split(/\s+/)[1]}」が見つかりません`); task.end = o.start; }
+    else task.end = parseDate(endPart, ln) + (range ? DAY : 0); // 「〜12/20」は 12/20 も含める
+    if (task.end < task.start) throw new JpUmlError(ln, `「${plainText(task.name)}」の終了日が開始日より前です`);
+    if (dur === 0) task.tags.add('milestone');
+    if (task.id) byId.set(task.id, task);
+    lastEnd = task.end;
+    if (!section) { section = { name: null, tasks: [] }; model.sections.push(section); }
+    section.tasks.push(task); model.tasks.push(task);
+  }
+  if (!model.tasks.length) throw new JpUmlError(h + 1, '作業が1つもありません（例: 設計 : 2026-12-01, 5d）');
+  for (const a of model.classAssign) for (const tg of a.targets) {
+    const hit = model.tasks.filter((x) => x.id === tg || plainText(x.name) === tg);
+    if (hit.length) hit.forEach((x) => x.classes.unshift(a.cls)); else warnings.push(`${a.ln}行目: 「${tg}」が見つかりません`);
+  }
+  for (const tk of model.tasks) tk.st = resolveStyle(model, tk.classes, null, tk.ln, warnings);
+  return model;
+}
+
+function renderGantt(model, measure, now = Date.now()) {
+  const ROW = 28; const BAR = 18; const HEAD = 44; const SECW = 10;
+  const t0 = Math.min(...model.tasks.map((t) => t.start)); const t1 = Math.max(...model.tasks.map((t) => Math.max(t.end, t.start + DAY)));
+  const days = Math.max(1, Math.round((t1 - t0) / DAY));
+  const dayW = days <= 21 ? 30 : days <= 45 ? 20 : days <= 120 ? 10 : days <= 400 ? 3.5 : 1.2;
+  const nameW = Math.max(80, ...model.tasks.map((t) => measure(plainText(t.name)))) + 16;
+  const secW = Math.max(0, ...model.sections.map((s) => (s.name ? measure(plainText(s.name)) * 1.06 : 0)));
+  const L = (secW ? secW + 24 : 0) + nameW;
+  const X = (t) => L + ((t - t0) / DAY) * dayW;
+  const W = days * dayW;
+  const out = []; const bg = []; const grid = [];
+  // 行の位置
+  let y = HEAD; const rows = [];
+  model.sections.forEach((s, si) => {
+    const y0 = y;
+    for (const t of s.tasks) { rows.push({ t, y }); y += ROW; }
+    if (si % 2 === 1) bg.push(`<rect class="jp-uml-gantt-band" x="0" y="${f1(y0)}" width="${f1(L + W)}" height="${f1(y - y0)}"/>`);
+    if (s.name) out.push(textSvg([plainText(s.name)], 8, y0 + (y - y0) / 2, { bold: true }, 'start'));
+    if (si) grid.push(`<path class="jp-uml-gantt-sep" d="M0,${f1(y0)} H${f1(L + W)}"/>`);
+  });
+  const H = y;
+  // 休みの日（土日・除外日）
+  for (let d = t0; d < t1; d += DAY) {
+    const wd = new Date(d).getUTCDay();
+    const off = model.excludes.weekends && (wd === 0 || wd === 6) || model.excludes.days.has(d) || dayW >= 10 && (wd === 0 || wd === 6);
+    if (off) bg.push(`<rect class="jp-uml-gantt-off" x="${f1(X(d))}" y="${HEAD - 6}" width="${f1(dayW)}" height="${f1(H - HEAD + 6)}"/>`);
+  }
+  // 目盛り: 日（狭ければ週・月）と、上の段に月
+  const ticks = []; const months = [];
+  const step = dayW >= 18 ? 1 : dayW >= 8 ? 7 : dayW >= 2 ? 0 : -1; // 0: 月ごと, -1: 四半期
+  for (let d = t0; d <= t1; d += DAY) {
+    const dt = new Date(d); const md = dt.getUTCDate(); const wd = dt.getUTCDay();
+    if (md === 1 || d === t0) months.push({ d, label: `${dt.getUTCFullYear()}年${dt.getUTCMonth() + 1}月` });
+    const on = step === 1 || step === 7 && wd === 1 || step === 0 && md === 1 || step === -1 && md === 1 && dt.getUTCMonth() % 3 === 0;
+    if (on && d < t1 && step !== 0 && step !== -1 || on && d < t1 && d !== t0 && md === 1) {
+      grid.push(`<path class="jp-uml-gantt-grid" d="M${f1(X(d))},${HEAD - 6} V${f1(H)}"/>`);
+      const lab = step === 1 ? `${md}` : step === 7 ? `${dt.getUTCMonth() + 1}/${md}` : `${dt.getUTCMonth() + 1}月`;
+      if (step === 0 || step === -1) continue; // 月ごとの目盛りは、上の段の月の名前で足りる
+      ticks.push(`<text class="jp-uml-text jp-uml-gantt-tick${step === 1 && (wd === 0 || wd === 6) ? ' jp-uml-gantt-we' : ''}" x="${f1(step === 1 ? X(d) + dayW / 2 : X(d) + 3)}" y="${HEAD - 12}" text-anchor="${step === 1 ? 'middle' : 'start'}">${esc(lab)}</text>`);
+    }
+  }
+  let labelEnd = 0;
+  months.forEach((mo, k) => {
+    const next = months[k + 1] ? months[k + 1].d : t1;
+    if ((next - mo.d) / DAY * dayW < 40 && k) return;
+    labelEnd = Math.max(labelEnd, X(mo.d) + 3 + measure(mo.label) * 12 / FS * 1.06);
+    out.push(`<text class="jp-uml-text jp-uml-gantt-month" x="${f1(X(mo.d) + 3)}" y="${HEAD - 30}">${esc(mo.label)}</text>`);
+    if (k) grid.push(`<path class="jp-uml-gantt-sep" d="M${f1(X(mo.d))},${HEAD - 40} V${f1(H)}"/>`);
+  });
+  // 作業
+  for (const { t, y: ry } of rows) {
+    const st = t.st || {};
+    const cy = ry + ROW / 2;
+    out.push(textSvg([plainText(t.name)], L - 10, cy, { text: st.text, bold: st.bold }, 'end'));
+    const kind = t.tags.has('crit') ? 'crit' : t.tags.has('done') ? 'done' : t.tags.has('active') ? 'active' : 'todo';
+    const sa = styleAttr({ fill: st.fill, stroke: st.stroke });
+    if (t.tags.has('milestone')) {
+      const x = X(t.start); const r = BAR / 2 + 1;
+      out.push(`<polygon class="jp-uml-gantt-bar jp-uml-gantt-${kind} jp-uml-gantt-ms" points="${f1(x)},${f1(cy - r)} ${f1(x + r)},${f1(cy)} ${f1(x)},${f1(cy + r)} ${f1(x - r)},${f1(cy)}"${sa}/>`);
+    } else {
+      const x0 = X(t.start); const x1 = Math.max(X(t.end), x0 + 3);
+      out.push(`<rect class="jp-uml-gantt-bar jp-uml-gantt-${kind}" x="${f1(x0)}" y="${f1(cy - BAR / 2)}" width="${f1(x1 - x0)}" height="${BAR}" rx="3"${sa}/>`);
+      // 日数（入るときだけバーの中に）
+      // 日数: 期間で書いたときはその日数（土日を除くときは作業日の数）、日付で書いたときは日数を数える
+      let n = t.days != null ? t.days : 0;
+      if (t.days == null) for (let d = t.start; d < t.end; d += DAY) { const wd = new Date(d).getUTCDay(); if (!(model.excludes.weekends && (wd === 0 || wd === 6) || model.excludes.days.has(d))) n++; }
+      n = Math.round(n * 10) / 10;
+      const lab = `${n}日`;
+      if (x1 - x0 > measure(lab) * 0.85 + 8) out.push(`<text class="jp-uml-text jp-uml-gantt-in jp-uml-gantt-in-${kind}" x="${f1((x0 + x1) / 2)}" y="${f1(cy + FS * 0.32)}" text-anchor="middle">${esc(lab)}</text>`);
+    }
+  }
+  // 今日の線（範囲の中にあるときだけ）
+  const today = Date.UTC(new Date(now).getFullYear(), new Date(now).getMonth(), new Date(now).getDate());
+  if (model.today && today >= t0 && today <= t1) {
+    out.push(`<path class="jp-uml-gantt-today" d="M${f1(X(today))},${HEAD - 8} V${f1(H)}"/><text class="jp-uml-text jp-uml-gantt-today-t" x="${f1(X(today))}" y="${f1(H + 14)}" text-anchor="middle">今日</text>`);
+  }
+  grid.push(`<path class="jp-uml-gantt-axis" d="M${f1(L)},${HEAD - 6} H${f1(L + W)} M${f1(L)},${HEAD - 6} V${f1(H)}"/>`);
+  const box = { x0: 0, y0: HEAD - 44, x1: Math.max(L + W, labelEnd), y1: H + (model.today ? 18 : 4) };
+  return wrapSvg(bg.join('') + grid.join('') + ticks.join('') + out.join(''), box, model);
 }
 
 // ================================================================ 解析: ツリー図（ファイル構成図）
@@ -863,6 +1441,83 @@ function treeSource(root, opt = {}) {
   };
   walk(root, 0);
   return lines.join('\n');
+}
+
+// ================================================================ 書くのを助ける: テンプレートと Mermaid からの変換
+
+// 図の書き出し（コマンド「テンプレートを挿入」で使う）。ガントチャートは今日の日付から始める
+function templates(now = Date.now()) {
+  const d = new Date(now); const p2 = (n) => String(n).padStart(2, '0');
+  const ymd = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+  return [
+    { id: 'flow', label: 'フローチャート', src: 'フロー\n  開始([開始]) --> 入力[/データを入力/]\n  入力 --> 判断{正しい？}\n  判断 --> 保存[(保存)]\n  判断 --> 入力\n  保存 --> 終了([終了])' },
+    { id: 'seq', label: 'シーケンス図', src: 'シーケンス\n  U=利用者 A=受付 D=DB\n  U->>A: 申し込み\n  A->>D: 登録\n  alt 成功\n    D-->>A: OK\n    A-->>U: 完了\n  else 失敗\n    A-->>U: エラー\n  end' },
+    { id: 'class', label: 'クラス図', src: 'クラス図\n  動物 <|-- 犬\n  動物 <|-- 猫\n  動物 : +String 名前\n  動物 : +鳴く()\n  飼い主 "1" --> "*" 動物 : 飼う' },
+    { id: 'state', label: '状態遷移図', src: '状態遷移図\n  [*] --> 待機\n  待機 --> 処理中 : 開始\n  処理中 --> 待機 : 中断\n  処理中 --> 完了 : 終了\n  完了 --> [*]' },
+    { id: 'er', label: 'ER図', src: 'ER図\n  顧客 ||--o{ 注文 : する\n  注文 ||--|{ 明細 : 含む\n  顧客 {\n    int ID PK\n    string 名前\n  }\n  注文 {\n    int ID PK\n    int 顧客ID FK\n    date 日付\n  }' },
+    { id: 'tree', label: 'ツリー図（ファイル構成）', src: 'ツリー\nmy-app/\n  src/          # ソースコード\n    main.ts     ← 入口\n  package.json\n  README.md' },
+    { id: 'mindmap', label: 'マインドマップ', src: 'マインドマップ\n  テーマ\n    アイデア1\n      詳しく\n    アイデア2\n    アイデア3' },
+    { id: 'gantt', label: 'ガントチャート', src: `ガント\n  title 日程\n  excludes weekends\n  section 準備\n  調査 :done, a1, ${ymd}, 3d\n  計画 :active, a2, after a1, 2d\n  section 作業\n  作業 :b1, after a2, 5d\n  確認 :milestone, after b1, 0d` },
+  ];
+}
+
+// Mermaid の図を jp_uml の書き方にする。ほぼそのまま使えるが、シーケンス図の矢印の意味だけ違うので書きかえる
+//   Mermaid の  -->（先端なしの点線）→ -.-     --x（点線＋バツ）→ -.-x
+// @returns {{ src: string, kind: string|null, supported: boolean, changed: number }}
+const MERMAID_KINDS = [
+  [/^(flowchart|graph)\b/, 'flow'], [/^sequenceDiagram\b/, 'seq'], [/^classDiagram(-v2)?\b/, 'class'], [/^stateDiagram(-v2)?\b/, 'state'],
+  [/^erDiagram\b/, 'er'], [/^mindmap\b/, 'mindmap'], [/^gantt\b/, 'gantt'],
+];
+function fromMermaid(src) {
+  const lines = String(src).split(/\r\n?|\n/);
+  let k = 0; let inFm = false;
+  for (; k < lines.length; k++) {
+    const t = lines[k].trim();
+    if (k === 0 && t === '---') { inFm = true; continue; }
+    if (inFm) { if (t === '---') inFm = false; continue; }
+    if (!t || /^%%/.test(t)) continue;
+    break;
+  }
+  const head = (lines[k] || '').trim();
+  const hit = MERMAID_KINDS.find(([re]) => re.test(head));
+  if (!hit) return { src: String(src), kind: head.split(/\s+/)[0] || null, supported: false, changed: 0 };
+  let changed = 0;
+  if (hit[1] === 'seq') {
+    for (let i = k + 1; i < lines.length; i++) {
+      // メッセージの行（A-->B: …）だけ。-->> や <<--> は変えない
+      const m = /^(\s*[^\s:%<-](?:[^:]*?[^<\-\s])?\s*)(-->|--x)(?![>x])([+-]?\s*[^:]+?\s*:.*)$/.exec(lines[i]);
+      if (!m) continue;
+      lines[i] = `${m[1]}${m[2] === '-->' ? '-.-' : '-.-x'}${m[3]}`;
+      changed++;
+    }
+  }
+  return { src: lines.join('\n'), kind: hit[1], supported: true, changed };
+}
+
+
+// ノート（Markdown）の中の ```mermaid ブロックを、まとめて ```jp_uml にする。jp_uml で描けない種類の図はそのまま
+// @returns {{ text: string, converted: number, skipped: string[] }}
+function convertMermaidBlocks(markdown) {
+  const lines = String(markdown).split('\n');
+  let converted = 0; const skipped = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(\s{0,3})(`{3,}|~{3,})\s*mermaid\s*$/.exec(lines[i].replace(/\r$/, ''));
+    if (!m) continue;
+    const close = new RegExp(`^\\s{0,3}${m[2][0] === '`' ? '`' : '~'}{${m[2].length},}\\s*$`);
+    let j = i + 1;
+    while (j < lines.length && !close.test(lines[j].replace(/\r$/, ''))) j++;
+    const body = lines.slice(i + 1, j).join('\n');
+    const r = fromMermaid(body);
+    if (r.supported) {
+      lines[i] = lines[i].replace(/mermaid(\s*\r?)$/, 'jp_uml$1');
+      const out = r.src.split('\n');
+      lines.splice(i + 1, j - i - 1, ...out);
+      j = i + 1 + out.length;
+      converted++;
+    } else skipped.push(r.kind || '（種類なし）');
+    i = j;
+  }
+  return { text: lines.join('\n'), converted, skipped };
 }
 
 // 見た目の設定（テーマ・手書き風・文字の大きさ・余白・読み上げ用の説明）
@@ -1431,6 +2086,16 @@ function headSvg(kind, tip, dir, color, thick) {
     const L = 18; const W = 10; const mx = tip.x - dir.x * L / 2; const my = tip.y - dir.y * L / 2;
     const pts = P2([[tip.x, tip.y], [mx + px * W / 2, my + py * W / 2], [tip.x - dir.x * L, tip.y - dir.y * L], [mx - px * W / 2, my - py * W / 2]]);
     return { svg: `<polygon class="${kind === 'diamf' ? 'jp-uml-head' : 'jp-uml-head-o'}" points="${pts}"${color ? styleAttr(kind === 'diamf' ? { fill: color, stroke: color } : { stroke: color }) : ''}/>`, trim: L };
+  }
+  // ER図の印（鳥の足）: 箱に近い方から、多い側の印（| または 鳥の足）、少ない側の印（| または ○）
+  if (kind.startsWith('er-')) {
+    const at = (d) => ({ x: tip.x - dir.x * d, y: tip.y - dir.y * d });
+    const cls = 'jp-uml-head-line'; const sa = color ? styleAttr({ stroke: color }) : '';
+    const bar = (d) => { const c = at(d); return `<line class="${cls}" x1="${f1(c.x + px * 7)}" y1="${f1(c.y + py * 7)}" x2="${f1(c.x - px * 7)}" y2="${f1(c.y - py * 7)}"${sa}/>`; };
+    const circ = (d) => { const c = at(d); return `<circle class="jp-uml-head-o" cx="${f1(c.x)}" cy="${f1(c.y)}" r="4.5"${sa}/>`; };
+    const foot = () => { const b = at(13); return `<path class="${cls}" d="M${f1(b.x)},${f1(b.y)} L${f1(tip.x + px * 8)},${f1(tip.y + py * 8)} M${f1(b.x)},${f1(b.y)} L${f1(tip.x)},${f1(tip.y)} M${f1(b.x)},${f1(b.y)} L${f1(tip.x - px * 8)},${f1(tip.y - py * 8)}"${sa}/>`; };
+    const svg = kind === 'er-one' ? bar(6) + bar(11) : kind === 'er-zone' ? bar(6) + circ(16) : kind === 'er-many1' ? foot() + bar(17) : foot() + circ(19);
+    return { svg, trim: 0 };
   }
   if (kind === 'lolli') {
     const r = 6;
@@ -2027,7 +2692,17 @@ function nodeSvg(nd, x, y, rough) {
           if (!list) return;
           shape += line(`M${F(l)},${F(yy)} H${F(r)}`);
           let y2 = yy + 5;
-          for (const m of list.items) { shape += textSvg([m.text], l + 10, y2 + LH / 2, { ...ts, italic: m.italic, deco: m.underline ? 'underline' : null }, 'start'); y2 += LH; }
+          for (const m of list.items) {
+            if (m.cells) {
+              // ER図の属性: 列をそろえる。主キー（PK）の名前は太字、説明は薄く
+              let xx = l + 12;
+              m.cells.forEach((c, ci) => {
+                if (c) shape += ci === 3 ? `<g class="jp-uml-er-note">${textSvg([c], xx, y2 + LH / 2, ts, 'start')}</g>` : textSvg([c], xx, y2 + LH / 2, { ...ts, bold: ci === 1 && m.key || ci === 2 }, 'start');
+                xx += list.colW[ci] + list.gaps[ci];
+              });
+            } else shape += textSvg([m.text], l + 10, y2 + LH / 2, { ...ts, italic: m.italic, deco: m.underline ? 'underline' : null }, 'start');
+            y2 += LH;
+          }
           yy += list.h;
         };
         row(cb.attrs); row(cb.methods);
@@ -3192,6 +3867,26 @@ const SVG_STYLE = `
 .jp-uml-svg .jp-uml-block{fill:none;stroke:var(--jp-uml-block,#9aa2b1);stroke-width:1.2}
 .jp-uml-svg .jp-uml-block-tag{fill:var(--jp-uml-node-fill,#f2f4f8);stroke:var(--jp-uml-block,#9aa2b1);stroke-width:1.2}
 .jp-uml-svg .jp-uml-block-kind{font-size:${FS - 2}px;font-weight:bold}
+.jp-uml-svg .jp-uml-er-note .jp-uml-text{fill:var(--jp-uml-edge,#6b7280)}
+.jp-uml-svg .jp-uml-mind-edge{fill:none;stroke:var(--jp-uml-edge,#6b7280);stroke-linecap:round}
+.jp-uml-svg .jp-uml-mind-root{fill:var(--jp-uml-node-fill,#f2f4f8)}
+.jp-uml-svg .jp-uml-gantt-band{fill:var(--jp-uml-cluster-fill,rgba(120,130,150,.07))}
+.jp-uml-svg .jp-uml-gantt-off{fill:var(--jp-uml-edge,#6b7280);opacity:.08}
+.jp-uml-svg .jp-uml-gantt-grid{stroke:var(--jp-uml-edge,#6b7280);stroke-width:1;opacity:.15}
+.jp-uml-svg .jp-uml-gantt-sep{stroke:var(--jp-uml-edge,#6b7280);stroke-width:1;opacity:.35}
+.jp-uml-svg .jp-uml-gantt-axis{fill:none;stroke:var(--jp-uml-edge,#6b7280);stroke-width:1.2}
+.jp-uml-svg .jp-uml-gantt-tick{font-size:11px;fill:var(--jp-uml-edge,#6b7280)}
+.jp-uml-svg .jp-uml-gantt-we{fill:#e5484d}
+.jp-uml-svg .jp-uml-gantt-month{font-size:12px;font-weight:bold}
+.jp-uml-svg .jp-uml-gantt-bar{stroke-width:1.2}
+.jp-uml-svg .jp-uml-gantt-todo{fill:#3b82f6;stroke:#2563eb}
+.jp-uml-svg .jp-uml-gantt-active{fill:#93c5fd;stroke:#2563eb}
+.jp-uml-svg .jp-uml-gantt-done{fill:#b8bcc6;stroke:#8b8d98}
+.jp-uml-svg .jp-uml-gantt-crit{fill:#e5484d;stroke:#b42318}
+.jp-uml-svg .jp-uml-gantt-in{font-size:11px;fill:#fff}
+.jp-uml-svg .jp-uml-gantt-in-active,.jp-uml-svg .jp-uml-gantt-in-done{fill:#1f2328}
+.jp-uml-svg .jp-uml-gantt-today{stroke:#e5484d;stroke-width:1.5;stroke-dasharray:4 3}
+.jp-uml-svg .jp-uml-gantt-today-t{font-size:11px;fill:#e5484d}
 .jp-uml-svg .jp-uml-tree-line{fill:none;stroke:var(--jp-uml-edge,#6b7280);stroke-width:1.2}
 .jp-uml-svg .jp-uml-tree-leader{fill:none;stroke:var(--jp-uml-edge,#6b7280);stroke-width:1;stroke-dasharray:1 3;opacity:.45}
 .jp-uml-svg .jp-uml-tree-folder{fill:var(--jp-uml-folder-fill,#f5c84c);stroke:var(--jp-uml-folder-stroke,#c99400);stroke-width:1.1;stroke-linejoin:round}
@@ -3235,13 +3930,13 @@ function render(src, options = {}) {
   const measure = options.measure || estimateWidth;
   CTX.measure = measure; CTX.icon = options.icon || null; CTX.missing = new Set();
   const model = parse(src);
-  const svg = model.type === 'flow' ? renderFlow(model, measure) : model.type === 'tree' ? renderTree(model, measure) : renderSeq(model, measure);
+  const svg = model.type === 'flow' ? renderFlow(model, measure) : model.type === 'tree' ? renderTree(model, measure) : model.type === 'mindmap' ? renderMindmap(model, measure) : model.type === 'gantt' ? renderGantt(model, measure, options.now) : renderSeq(model, measure);
   const warnings = [...model.warnings];
   if (CTX.missing.size) warnings.push(`アイコン ${[...CTX.missing].join('、')} が見つかりません${CTX.icon ? '' : '（アイコンは Obsidian の中でだけ表示します）'}`);
   return { svg, warnings: [...new Set(warnings)] };
 }
 
-const engine = { render, parse, treePaths, treeSource, JpUmlError, VERSION };
+const engine = { render, parse, treePaths, treeSource, templates, fromMermaid, convertMermaidBlocks, JpUmlError, VERSION };
 
 // ================================================================ Obsidian プラグイン
 
@@ -3391,6 +4086,14 @@ if (obsidian) {
     onClose() { this.contentEl.empty(); }
   }
 
+  // テンプレートを選ぶ画面
+  class TemplatePick extends obsidian.FuzzySuggestModal {
+    constructor(app, onPick) { super(app); this.onPick = onPick; this.setPlaceholder('どの図のテンプレートを入れますか？'); }
+    getItems() { return templates(); }
+    getItemText(t) { return t.label; }
+    onChooseItem(t) { this.onPick(t); }
+  }
+
   // フォルダを選ぶ画面（名前を打って絞りこむ）
   class FolderPick extends obsidian.FuzzySuggestModal {
     constructor(app, onPick) { super(app); this.onPick = onPick; this.setPlaceholder('ツリー図にするフォルダを選んでください'); }
@@ -3508,6 +4211,34 @@ if (obsidian) {
         if (!(file instanceof obsidian.TFolder)) return;
         menu.addItem((item) => item.setTitle('ツリー図としてコピー').setIcon('folder-tree').onClick(() => this.copyTreeOf(file.path).catch((e) => new obsidian.Notice(`コピーできませんでした（${e && e.message}）`))));
       }));
+      // コマンド「テンプレートを挿入」: 図の種類を選ぶと、書き出しをカーソルの位置に入れる
+      this.addCommand({
+        id: 'insert-template',
+        name: 'テンプレートを挿入',
+        editorCallback: (editor) => {
+          new TemplatePick(this.app, (t) => {
+            const cur = editor.getCursor(); const line = editor.getLine(cur.line);
+            const text = `\`\`\`jp_uml\n${t.src}\n\`\`\`\n`;
+            editor.replaceRange(`${line.trim() ? '\n' : ''}${text}`, line.trim() ? { line: cur.line, ch: line.length } : cur);
+          }).open();
+        },
+      });
+      // コマンド「Mermaid の図を jp_uml に変換」: 選んだ範囲（選んでいなければノート全体）の ```mermaid を ```jp_uml にする
+      this.addCommand({
+        id: 'convert-mermaid',
+        name: 'Mermaid の図を jp_uml に変換',
+        editorCallback: (editor) => {
+          const sel = editor.somethingSelected();
+          const r = convertMermaidBlocks(sel ? editor.getSelection() : editor.getValue());
+          if (r.converted) {
+            if (sel) editor.replaceSelection(r.text);
+            else { const last = editor.lastLine(); editor.replaceRange(r.text, { line: 0, ch: 0 }, { line: last, ch: editor.getLine(last).length }); }
+          }
+          new obsidian.Notice(r.converted || r.skipped.length
+            ? `${r.converted} 個の図を変換しました${r.skipped.length ? `（jp_uml で描けない種類の図 ${r.skipped.length} 個はそのままです: ${[...new Set(r.skipped)].join('、')}）` : ''}`
+            : '```mermaid のブロックが見つかりません');
+        },
+      });
       // コマンド「フォルダからツリー図を挿入」: フォルダを選ぶと、カーソルの位置にツリー図を入れる
       this.addCommand({
         id: 'insert-folder-tree',

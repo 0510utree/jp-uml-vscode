@@ -9,6 +9,7 @@ const engine = require('../engine/jp-uml.js');
 const { findBlocks, labelOf, safeName } = require('./blocks.js');
 const { standaloneSvg } = require('./bake.js');
 const { makeIconLookup } = require('./icons.js');
+const { completionsAt } = require('./complete.js');
 const iconOf = makeIconLookup(require('../media/lucide-icons.json'), engine.iconCandidates);
 
 // ---------------------------------------------------------------- Markdown プレビュー
@@ -253,20 +254,85 @@ async function cmdInsertFolderTree() {
   if (r.cut) vscode.window.showInformationMessage(`フォルダの中身が多いので、一部を「...」で省きました（${r.count} 個まで）`);
 }
 
+// ---------------------------------------------------------------- テンプレート・Mermaid からの変換・入力補完
+
+// コマンド「テンプレートを挿入」
+async function cmdInsertTemplate() {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor) { vscode.window.showInformationMessage('Markdown ファイルを開いてから使ってください'); return; }
+  const pick = await vscode.window.showQuickPick(engine.templates().map((t) => ({ label: t.label, detail: t.src.split('\n')[0], t })), { placeHolder: 'どの図のテンプレートを入れますか？' });
+  if (!pick) return;
+  const pos = editor.selection.active; const line = editor.document.lineAt(pos.line);
+  const atEnd = line.text.trim() !== '';
+  await editor.edit((eb) => eb.insert(atEnd ? line.range.end : pos, `${atEnd ? '\n' : ''}\`\`\`jp_uml\n${pick.t.src}\n\`\`\`\n`));
+}
+
+// コマンド「Mermaid の図を jp_uml に変換」: 選んだ範囲（選んでいなければファイル全体）
+async function cmdConvertMermaid(uri, range) {
+  const editor = vscode.window.activeTextEditor;
+  const doc = uri instanceof vscode.Uri ? await vscode.workspace.openTextDocument(uri) : editor && editor.document;
+  if (!doc) return;
+  const sel = range instanceof vscode.Range ? range : editor && editor.document === doc && !editor.selection.isEmpty ? editor.selection : null;
+  const whole = new vscode.Range(0, 0, doc.lineCount, 0);
+  const target = sel || whole;
+  const r = engine.convertMermaidBlocks(doc.getText(target));
+  if (r.converted) {
+    const we = new vscode.WorkspaceEdit();
+    we.replace(doc.uri, target, r.text);
+    await vscode.workspace.applyEdit(we);
+  }
+  const skipped = r.skipped.length ? `（jp_uml で描けない種類の図 ${r.skipped.length} 個はそのままです: ${[...new Set(r.skipped)].join('、')}）` : '';
+  vscode.window.showInformationMessage(r.converted || r.skipped.length ? `${r.converted} 個の図を変換しました${skipped}` : '```mermaid のブロックが見つかりません');
+}
+
+// ```mermaid ブロックの範囲（jp_uml で描ける種類だけ。CodeLens「jp_uml に変換」用）
+function mermaidBlocks(text) {
+  const lines = String(text).split(/\r\n?|\n/); const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^( {0,3})(`{3,}|~{3,})\s*mermaid\s*$/.exec(lines[i]);
+    if (!m) continue;
+    const close = new RegExp(`^ {0,3}${m[2][0] === '`' ? '`' : '~'}{${m[2].length},}\\s*$`);
+    let j = i + 1;
+    while (j < lines.length && !close.test(lines[j])) j++;
+    if (engine.fromMermaid(lines.slice(i + 1, j).join('\n')).supported) out.push({ start: i, end: Math.min(j, lines.length - 1) });
+    i = j;
+  }
+  return out;
+}
+
+// 入力補完: ```jp_uml ブロックの中だけ
+const COMPLETION_KIND = () => ({ head: vscode.CompletionItemKind.Class, keyword: vscode.CompletionItemKind.Keyword, color: vscode.CompletionItemKind.Color, name: vscode.CompletionItemKind.Variable });
+const completionProvider = {
+  provideCompletionItems(doc, pos) {
+    if (!vscode.workspace.getConfiguration('jpUml').get('completion', true)) return [];
+    const b = findBlocks(doc.getText()).find((x) => pos.line >= x.startLine && pos.line < x.endLine);
+    if (!b) return [];
+    const before = doc.lineAt(pos.line).text.slice(0, pos.character);
+    const K = COMPLETION_KIND();
+    return completionsAt(b.src, pos.line - b.startLine, before).map((c, i) => {
+      const it = new vscode.CompletionItem(c.label, K[c.kind]);
+      it.detail = c.detail; it.sortText = String(i).padStart(4, '0');
+      return it;
+    });
+  },
+};
+
 // ---------------------------------------------------------------- CodeLens（ブロックの上のボタン）
 
 class LensProvider {
   constructor() { this.changed = new vscode.EventEmitter(); this.onDidChangeCodeLenses = this.changed.event; }
   provideCodeLenses(doc) {
     if (!vscode.workspace.getConfiguration('jpUml').get('codeLens', true)) return [];
-    return findBlocks(doc.getText()).flatMap((b) => {
+    const mer = mermaidBlocks(doc.getText()).map((x) => new vscode.CodeLens(new vscode.Range(x.start, 0, x.start, 0),
+      { title: 'jp_uml に変換', command: 'jpUml.convertMermaid', arguments: [doc.uri, new vscode.Range(x.start, 0, x.end + 1, 0)] }));
+    return mer.concat(findBlocks(doc.getText()).flatMap((b) => {
       const range = new vscode.Range(b.fenceLine, 0, b.fenceLine, 0);
       return [
         new vscode.CodeLens(range, { title: 'SVG で保存', command: 'jpUml.saveSvg', arguments: [doc.uri, b.index] }),
         new vscode.CodeLens(range, { title: 'SVG をコピー', command: 'jpUml.copySvg', arguments: [doc.uri, b.index] }),
         ...(isTreeBlock(b) ? [new vscode.CodeLens(range, { title: 'フォルダ・ファイルを作成', command: 'jpUml.createTree', arguments: [doc.uri, b.index] })] : []),
       ];
-    });
+    }));
   }
 }
 
@@ -321,6 +387,9 @@ function activate(context) {
     vscode.commands.registerCommand('jpUml.copySvg', cmdCopy),
     vscode.commands.registerCommand('jpUml.createTree', cmdCreateTree),
     vscode.commands.registerCommand('jpUml.insertFolderTree', cmdInsertFolderTree),
+    vscode.commands.registerCommand('jpUml.insertTemplate', cmdInsertTemplate),
+    vscode.commands.registerCommand('jpUml.convertMermaid', cmdConvertMermaid),
+    vscode.languages.registerCompletionItemProvider({ language: 'markdown' }, completionProvider, ':'),
     vscode.commands.registerCommand('jpUml.copyFolderTree', cmdCopyFolderTree),
     vscode.languages.registerCodeLensProvider({ language: 'markdown' }, lens),
     vscode.workspace.onDidOpenTextDocument(check),
@@ -339,4 +408,4 @@ function activate(context) {
 
 function deactivate() {}
 
-module.exports = { activate, deactivate, markdownItPlugin, diagnosticsFor, planTree, treeBlockOf };
+module.exports = { activate, deactivate, markdownItPlugin, diagnosticsFor, planTree, treeBlockOf, mermaidBlocks };

@@ -9,11 +9,13 @@ Draw flowcharts, sequence diagrams, class diagrams and file trees in the VS Code
 
 ## できること
 
-- **4種類の図**：フローチャート、シーケンス図、クラス図、ツリー図（ファイル構成図）
+- **8種類の図**：フローチャート、シーケンス図、クラス図、状態遷移図、ER図、ツリー図（ファイル構成図）、マインドマップ、ガントチャート
 - **Markdown プレビューにそのまま表示**：VS Code 標準のプレビュー（`Ctrl+Shift+V` / `Cmd+Shift+V`）で図になります。ほかの拡張機能は要りません
 - **SVG で保存・コピー**：エディタの ```` ```jp_uml ```` の上に出る「SVG で保存」「SVG をコピー」から。保存先はノートと同じフォルダで、名前は「ノート名-図1.svg」（front matter に `title` があれば「ノート名-タイトル.svg」）。Excel・Word・PowerPoint に貼っても色が崩れない形で書き出します
 - **ツリー図からフォルダ・ファイルを作成**：ツリー図の上に出る「フォルダ・ファイルを作成」で、ノートと同じフォルダ（または選んだフォルダ）の下に、図のとおりのフォルダと空のファイルを作ります。作る前に一覧で確認でき、すでにあるものは上書きしません
 - **フォルダからツリー図を作成**：エクスプローラーでフォルダを右クリック →「ツリー図としてコピー」。コマンド「フォルダからツリー図を挿入」なら、Markdown のカーソルの位置に入れます。読まない名前は設定 `jpUml.treeExclude` で変えられます
+- **入力補完**：```jp_uml ブロックの中で、図の種類・キーワード・色の名前・図の中の名前を候補に出します
+- **テンプレートと Mermaid からの変換**：コマンドで図の書き出しを入れられます。```mermaid ブロックの上の「jp_uml に変換」で、Mermaid の図を jp_uml にします
 - **誤りのお知らせ**：書き方の誤りは、プレビューの図の代わりに表示し、エディタにも波線と「問題」パネルで出します
 - **アイコン**：Lucide のアイコン（約1500個）を同梱しています。`fa:fa-user` のような Font Awesome の名前は、同じ意味の Lucide のアイコンで描きます。アイコンの形（`A@{ icon: "lucide:house" }`）では Lucide の名前も使えます。保存した SVG にもそのまま入ります
 - **テーマに合わせた色**：ライト・ダークのどちらでも見やすい色で描きます
@@ -77,6 +79,8 @@ my-app/
 | JP UML: 図を SVG としてコピー | 同じく、SVG の文字としてクリップボードへ |
 | JP UML: このノートの図をすべて SVG で保存 | ノートの中の図をまとめて保存 |
 | JP UML: ツリー図からフォルダ・ファイルを作成 | ツリー図のとおりにフォルダと空のファイルを作る |
+| JP UML: テンプレートを挿入 | 図の種類を選んで、書き出しをカーソルの位置に入れる |
+| JP UML: Mermaid の図を jp_uml に変換 | 選んだ範囲（なければファイル全体）の ```mermaid を ```jp_uml にする |
 | JP UML: フォルダからツリー図を挿入 | 選んだフォルダの中身をツリー図にして、カーソルの位置に入れる |
 | JP UML: ツリー図としてコピー | 選んだフォルダの中身をツリー図にしてコピー（エクスプローラーの右クリックにもあります） |
 
@@ -88,6 +92,7 @@ my-app/
 |---|---|---|
 | `jpUml.codeLens` | `true` | ブロックの上に「SVG で保存」「SVG をコピー」を出す |
 | `jpUml.diagnostics` | `true` | 記法の誤りを波線と「問題」パネルで知らせる |
+| `jpUml.completion` | `true` | ```jp_uml ブロックの中で入力補完をする |
 | `jpUml.treeExclude` | `.git` `node_modules` `.DS_Store` `.obsidian` `.trash` | フォルダからツリー図を作るときに読まない名前 |
 
 ## 注意
@@ -99,7 +104,8 @@ my-app/
 
 **JP UML Diagrams** renders ```` ```jp_uml ```` code blocks in the built-in Markdown preview. The syntax is based on Mermaid, with Japanese keywords, Japanese color names (`赤: A B`), automatic yes/no labels on decisions and right-angled lines.
 
-- Diagram types: flowchart (`flowchart` / `フロー`), sequence diagram (`sequenceDiagram` / `シーケンス`), class diagram (`classDiagram` / `クラス図`) and file tree (`tree` / `ツリー`).
+- Diagram types: flowchart, sequence diagram, class diagram, state diagram, ER diagram, file tree, mind map and Gantt chart (Mermaid keywords such as `stateDiagram`, `erDiagram`, `mindmap` and `gantt` work, as do Japanese ones).
+- Completion inside ```` ```jp_uml ```` blocks, starter templates, and a command to convert ```` ```mermaid ```` blocks.
 - **Save as SVG / Copy SVG** links appear above each block in the editor. Saved files go next to the note and keep their colors in Excel, Word and PowerPoint.
 - **Create folders and files** above a file tree creates its folders and empty files next to the note (or in a folder you pick). Nothing is overwritten.
 - **Copy as tree diagram** on a folder in the Explorer (or the insert command) turns a folder into a file tree.
