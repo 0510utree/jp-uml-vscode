@@ -1,0 +1,105 @@
+# JP UML Diagrams for VS Code
+
+Markdown の ```` ```jp_uml ```` ブロックを、VS Code の Markdown プレビューで図にします。
+記法は Mermaid がベースで、日本語で書きやすいように拡張しています。Obsidian プラグイン「JP UML Diagrams」と同じ記法・同じ描画エンジンです。
+
+Draw flowcharts, sequence diagrams, class diagrams and file trees in the VS Code Markdown preview, with a Mermaid-based syntax that is easy to write in Japanese. [English summary below.](#english)
+
+![プレビューの例](media/screenshot.png)
+
+## できること
+
+- **4種類の図**：フローチャート、シーケンス図、クラス図、ツリー図（ファイル構成図）
+- **Markdown プレビューにそのまま表示**：VS Code 標準のプレビュー（`Ctrl+Shift+V` / `Cmd+Shift+V`）で図になります。ほかの拡張機能は要りません
+- **SVG で保存・コピー**：エディタの ```` ```jp_uml ```` の上に出る「SVG で保存」「SVG をコピー」から。保存先はノートと同じフォルダで、名前は「ノート名-図1.svg」（front matter に `title` があれば「ノート名-タイトル.svg」）。Excel・Word・PowerPoint に貼っても色が崩れない形で書き出します
+- **誤りのお知らせ**：書き方の誤りは、プレビューの図の代わりに表示し、エディタにも波線と「問題」パネルで出します
+- **テーマに合わせた色**：ライト・ダークのどちらでも見やすい色で描きます
+
+## 書き方の例
+
+````markdown
+```jp_uml
+フロー
+  開始([開始]) --> 入力[/データを入力/]
+  入力 --> 判断{正しい？}
+  判断 --> 保存[(保存)]
+  判断 --> 入力
+  赤: 判断
+```
+````
+
+条件分岐には「はい」「いいえ」が自動で付き、線は直角に引かれます。
+
+````markdown
+```jp_uml
+シーケンス
+  U=利用者 A=受付 D=DB
+  U->>A: 申し込み
+  A->>D: 登録
+  alt 成功
+    A-->>U: 完了
+  else 失敗
+    A-->>U: エラー
+  end
+```
+````
+
+````markdown
+```jp_uml
+クラス図
+  動物 <|-- 犬
+  動物 : +int 年齢
+  飼い主 "1" --> "*" 動物 : 飼う
+```
+````
+
+````markdown
+```jp_uml
+ツリー
+my-app/
+  src/          # ソースコード
+    main.ts     ← 入口
+  package.json
+  .md: 紫
+```
+````
+
+記法の詳しい説明は [記法ガイド（README.ja.md）](https://github.com/0510utree/jp-uml/blob/main/README.ja.md) を見てください。
+
+## コマンド
+
+| コマンド | 内容 |
+|---|---|
+| JP UML: 図を SVG で保存 | カーソルのある図（なければ選んだ図）を保存 |
+| JP UML: 図を SVG としてコピー | 同じく、SVG の文字としてクリップボードへ |
+| JP UML: このノートの図をすべて SVG で保存 | ノートの中の図をまとめて保存 |
+
+プレビューの図の右上の「SVGをコピー」からもコピーできます。
+
+## 設定
+
+| 設定 | 既定 | 内容 |
+|---|---|---|
+| `jpUml.codeLens` | `true` | ブロックの上に「SVG で保存」「SVG をコピー」を出す |
+| `jpUml.diagnostics` | `true` | 記法の誤りを波線と「問題」パネルで知らせる |
+
+## 注意
+
+- `fa:fa-user` などのアイコンは、Obsidian 版でだけ表示されます（VS Code 版では「?」の四角になります）
+- 保存した SVG の文字の幅は見積もりで決めるため、プレビューとわずかに違うことがあります
+- 外部への通信はしません。`click` のリンクは http(s) の URL だけ開けます
+
+## English
+
+**JP UML Diagrams** renders ```` ```jp_uml ```` code blocks in the built-in Markdown preview. The syntax is based on Mermaid, with Japanese keywords, Japanese color names (`赤: A B`), automatic yes/no labels on decisions and right-angled lines.
+
+- Diagram types: flowchart (`flowchart` / `フロー`), sequence diagram (`sequenceDiagram` / `シーケンス`), class diagram (`classDiagram` / `クラス図`) and file tree (`tree` / `ツリー`).
+- **Save as SVG / Copy SVG** links appear above each block in the editor. Saved files go next to the note and keep their colors in Excel, Word and PowerPoint.
+- Syntax errors are shown in the preview, as squiggles in the editor, and in the Problems panel.
+- No network access. Font Awesome icons are only available in the Obsidian version.
+
+The full syntax guide is at [github.com/0510utree/jp-uml](https://github.com/0510utree/jp-uml).
+
+## License
+
+MIT

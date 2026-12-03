@@ -1,0 +1,5 @@
+node_modules/
+test-out/
+*.vsix
+.DS_Store
+公開手順.md

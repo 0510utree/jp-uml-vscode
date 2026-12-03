@@ -1,0 +1,59 @@
+/* jp_uml: VS Code のテーマの色に合わせる（ダークテーマでもそのまま見える） */
+.jp-uml-block {
+  --jp-uml-bg: var(--vscode-editor-background, #ffffff);
+  --jp-uml-text: var(--vscode-editor-foreground, #1f2329);
+  --jp-uml-font: var(--markdown-font-family, var(--vscode-font-family));
+  position: relative;
+  overflow-x: auto;
+  padding: 4px 0;
+  margin: 0 0 16px;
+}
+body.vscode-dark .jp-uml-block,
+body.vscode-high-contrast:not(.vscode-high-contrast-light) .jp-uml-block {
+  --jp-uml-node-fill: #2b2f36;
+  --jp-uml-node-stroke: #9aa2b1;
+  --jp-uml-edge: #a0a7b4;
+  --jp-uml-block: #7c8493;
+  --jp-uml-cluster-fill: rgba(160, 170, 190, 0.08);
+  --jp-uml-label-bg: rgba(250, 204, 21, 0.28);
+  --jp-uml-note-fill: rgba(224, 172, 0, 0.16);
+  --jp-uml-note-stroke: rgba(224, 172, 0, 0.75);
+  --jp-uml-folder-fill: #d9a92e;
+  --jp-uml-folder-stroke: #f0c24b;
+}
+/* 図の元の文字は、図を描くまでのあいだだけ見せる */
+.jp-uml-block > .jp-uml-src { display: none; }
+.jp-uml-block:not([data-jp-uml-done]) > .jp-uml-src { display: block; opacity: 0.5; }
+.jp-uml-block .jp-uml-tools {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.jp-uml-block:hover .jp-uml-tools { opacity: 0.9; }
+.jp-uml-block .jp-uml-tools button {
+  font-size: 11px;
+  padding: 2px 8px;
+  color: var(--vscode-button-secondaryForeground, #333);
+  background: var(--vscode-button-secondaryBackground, #e5e5e5);
+  border: none;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.jp-uml-block .jp-uml-error {
+  color: var(--vscode-errorForeground, #e5484d);
+  background: rgba(229, 72, 77, 0.08);
+  border-left: 3px solid var(--vscode-errorForeground, #e5484d);
+  padding: 8px 12px;
+  white-space: pre-wrap;
+  font-size: 0.9em;
+}
+.jp-uml-block .jp-uml-warn {
+  color: var(--vscode-editorWarning-foreground, #b58900);
+  font-size: 0.85em;
+  white-space: pre-wrap;
+  margin-top: 4px;
+}

@@ -1,0 +1,9 @@
+.github/**
+.gitignore
+node_modules/**
+scripts/**
+test/**
+test-out/**
+media/preview-client.js
+公開手順.md
+*.vsix

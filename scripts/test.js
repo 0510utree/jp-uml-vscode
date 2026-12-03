@@ -1,0 +1,89 @@
+'use strict';
+// node scripts/test.js — VS Code なしで確かめられる部分のテスト
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const Module = require('module');
+// require('vscode') を空のものに差しかえる
+const origLoad = Module._load;
+Module._load = function (req, ...rest) { return req === 'vscode' ? {} : origLoad.call(this, req, ...rest); };
+const { markdownItPlugin, diagnosticsFor } = require('../src/extension.js');
+const { findBlocks, labelOf } = require('../src/blocks.js');
+const { standaloneSvg } = require('../src/bake.js');
+const engine = require('../engine/jp-uml.js');
+
+const md = `# テスト
+
+\`\`\`js
+\`\`\`jp_uml
+これはコードの中
+\`\`\`
+
+\`\`\`jp_uml
+フロー
+  A --> B
+\`\`\`
+
+- 箇条書き
+  ~~~~jp_uml
+  ---
+  title: 構成
+  ---
+  ツリー
+  src/
+    main.js
+  ~~~~
+
+\`\`\`jp_uml
+フロー
+  A --> 
+  赤: ない
+\`\`\`
+`;
+
+// 1. ブロックを探す（ほかの言語のブロックの中は無視、~~~ と字下げも読む）
+const blocks = findBlocks(md);
+assert.strictEqual(blocks.length, 3);
+assert.deepStrictEqual(blocks.map((b) => b.fenceLine), [7, 13, 22]);
+assert.strictEqual(blocks[1].src.split('\n')[3], 'ツリー');
+assert.strictEqual(labelOf(blocks[0].src, 0), '図1');
+assert.strictEqual(labelOf(blocks[1].src, 1), '構成');
+
+// 2. markdown-it: jp_uml だけを箱にする
+const MarkdownIt = require('markdown-it');
+const it = markdownItPlugin(new MarkdownIt());
+const html = it.render(md);
+assert.strictEqual((html.match(/class="jp-uml-block"/g) || []).length, 3);
+assert.ok(html.includes('<pre class="jp-uml-src">フロー\n  A --&gt; B\n</pre>'));
+assert.ok(html.includes('<code class="language-js">'));
+
+// 3. 記法の誤りを、ノートの行番号で知らせる
+const d = diagnosticsFor(md);
+assert.strictEqual(d.length, 1);
+assert.strictEqual(d[0].severity, 'error');
+assert.strictEqual(d[0].line, 24, JSON.stringify(d));
+const d2 = diagnosticsFor('```jp_uml\nフロー\n  A --> B\n  赤: Z\n```\n');
+assert.deepStrictEqual(d2.map((x) => [x.line, x.severity]), [[3, 'warning']]);
+
+// 4. 保存用 SVG: <style>・class・var() が残らない
+const cases = [
+  'フロー\n  A[開始] --> B{判断}\n  B --> C[(DB)]\n  B --> D>旗]\n  赤: C\n  濃い青: D',
+  'シーケンス\n  U=利用者 A=受付\n  U->>A: 依頼\n  alt 成功\n    A-->>U: 完了\n  end\n  Note over U,A: # 見出し<br>本文\n  alt: 赤',
+  'クラス図\n  動物 <|-- 犬\n  動物 : +int 年齢',
+  'ツリー\nsrc/   # ソース\n  a.md\n  .md: 紫\n  説明: 青',
+  '---\nconfig:\n  theme: dark\n---\nフロー\n  A --> B',
+];
+const outDir = path.join(__dirname, '../test-out');
+fs.mkdirSync(outDir, { recursive: true });
+cases.forEach((src, i) => {
+  const s = standaloneSvg(engine.render(src).svg);
+  assert.ok(!/<style|class=|var\(|rgba\(/.test(s), `case ${i}: CSS が残っている`);
+  assert.ok(!/fill="#[0-9a-f]{8}"/i.test(s), `case ${i}: 8桁の色が残っている`);
+  assert.ok(/<rect x="[-\d.]+" y="[-\d.]+" width="[\d.]+" height="[\d.]+" fill="/.test(s), `case ${i}: 背景がない`);
+  assert.ok(/<svg[^>]* font-family="/.test(s), `case ${i}: 文字の書体がない`);
+  fs.writeFileSync(path.join(outDir, `case${i}.svg`), s);
+});
+const dark = fs.readFileSync(path.join(outDir, 'case4.svg'), 'utf8');
+assert.ok(/<rect [^>]*fill="#333333"/.test(dark), 'dark テーマの背景');
+
+console.log('ok: すべてのテストに通りました');

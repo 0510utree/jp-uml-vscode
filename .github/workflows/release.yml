@@ -1,0 +1,47 @@
+# タグ（例: 1.3.0）を push すると、テスト → .vsix を作る → GitHub のリリースに添付 →（トークンがあれば）マーケットプレイスに公開
+name: Release
+
+on:
+  push:
+    tags:
+      - "*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check that the tag matches package.json
+        run: |
+          v=$(node -p "require('./package.json').version")
+          if [ "$v" != "${GITHUB_REF_NAME}" ]; then
+            echo "package.json の version ($v) とタグ (${GITHUB_REF_NAME}) が違います"; exit 1
+          fi
+      - run: npm ci
+      - run: npm test
+      - name: Package
+        run: npx --yes @vscode/vsce package -o "jp-uml-${GITHUB_REF_NAME}.vsix"
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" "jp-uml-${GITHUB_REF_NAME}.vsix" --title "${GITHUB_REF_NAME}" --generate-notes
+      # Visual Studio Marketplace（リポジトリの Secrets に VSCE_PAT があるときだけ）
+      - name: Publish to Visual Studio Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -z "$VSCE_PAT" ]; then echo "VSCE_PAT がないので、マーケットプレイスへの公開は飛ばします"; exit 0; fi
+          npx --yes @vscode/vsce publish --packagePath "jp-uml-${GITHUB_REF_NAME}.vsix"
+      # Open VSX（Cursor・VSCodium など向け。Secrets に OVSX_PAT があるときだけ）
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then echo "OVSX_PAT がないので、Open VSX への公開は飛ばします"; exit 0; fi
+          npx --yes ovsx publish "jp-uml-${GITHUB_REF_NAME}.vsix" -p "$OVSX_PAT"
