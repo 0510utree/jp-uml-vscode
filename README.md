@@ -12,6 +12,7 @@ Draw flowcharts, sequence diagrams, class diagrams and file trees in the VS Code
 - **4種類の図**：フローチャート、シーケンス図、クラス図、ツリー図（ファイル構成図）
 - **Markdown プレビューにそのまま表示**：VS Code 標準のプレビュー（`Ctrl+Shift+V` / `Cmd+Shift+V`）で図になります。ほかの拡張機能は要りません
 - **SVG で保存・コピー**：エディタの ```` ```jp_uml ```` の上に出る「SVG で保存」「SVG をコピー」から。保存先はノートと同じフォルダで、名前は「ノート名-図1.svg」（front matter に `title` があれば「ノート名-タイトル.svg」）。Excel・Word・PowerPoint に貼っても色が崩れない形で書き出します
+- **ツリー図からフォルダ・ファイルを作成**：ツリー図の上に出る「フォルダ・ファイルを作成」で、ノートと同じフォルダ（または選んだフォルダ）の下に、図のとおりのフォルダと空のファイルを作ります。作る前に一覧で確認でき、すでにあるものは上書きしません
 - **誤りのお知らせ**：書き方の誤りは、プレビューの図の代わりに表示し、エディタにも波線と「問題」パネルで出します
 - **テーマに合わせた色**：ライト・ダークのどちらでも見やすい色で描きます
 
@@ -73,6 +74,7 @@ my-app/
 | JP UML: 図を SVG で保存 | カーソルのある図（なければ選んだ図）を保存 |
 | JP UML: 図を SVG としてコピー | 同じく、SVG の文字としてクリップボードへ |
 | JP UML: このノートの図をすべて SVG で保存 | ノートの中の図をまとめて保存 |
+| JP UML: ツリー図からフォルダ・ファイルを作成 | ツリー図のとおりにフォルダと空のファイルを作る |
 
 プレビューの図の右上の「SVGをコピー」からもコピーできます。
 
@@ -95,6 +97,7 @@ my-app/
 
 - Diagram types: flowchart (`flowchart` / `フロー`), sequence diagram (`sequenceDiagram` / `シーケンス`), class diagram (`classDiagram` / `クラス図`) and file tree (`tree` / `ツリー`).
 - **Save as SVG / Copy SVG** links appear above each block in the editor. Saved files go next to the note and keep their colors in Excel, Word and PowerPoint.
+- **Create folders and files** above a file tree creates its folders and empty files next to the note (or in a folder you pick). Nothing is overwritten.
 - Syntax errors are shown in the preview, as squiggles in the editor, and in the Problems panel.
 - No network access. Font Awesome icons are only available in the Obsidian version.
 

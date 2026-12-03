@@ -6,8 +6,9 @@ const path = require('path');
 const Module = require('module');
 // require('vscode') を空のものに差しかえる
 const origLoad = Module._load;
-Module._load = function (req, ...rest) { return req === 'vscode' ? {} : origLoad.call(this, req, ...rest); };
-const { markdownItPlugin, diagnosticsFor } = require('../src/extension.js');
+const vsMock = {};
+Module._load = function (req, ...rest) { return req === 'vscode' ? vsMock : origLoad.call(this, req, ...rest); };
+const { markdownItPlugin, diagnosticsFor, planTree } = require('../src/extension.js');
 const { findBlocks, labelOf } = require('../src/blocks.js');
 const { standaloneSvg } = require('../src/bake.js');
 const engine = require('../engine/jp-uml.js');
@@ -86,4 +87,25 @@ cases.forEach((src, i) => {
 const dark = fs.readFileSync(path.join(outDir, 'case4.svg'), 'utf8');
 assert.ok(/<rect [^>]*fill="#333333"/.test(dark), 'dark テーマの背景');
 
-console.log('ok: すべてのテストに通りました');
+// 5. ツリー図から作るものの一覧（実際のフォルダで、すでにあるもの・作れないものを分ける）
+const os = require('os');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jpuml-'));
+fs.mkdirSync(path.join(tmp, 'my-app'));
+fs.writeFileSync(path.join(tmp, 'my-app/README.md'), '');
+fs.writeFileSync(path.join(tmp, 'my-app/src'), '');
+Object.assign(vsMock, {
+  Uri: { joinPath: (u, ...segs) => ({ fsPath: path.join(u.fsPath, ...segs) }) },
+  FileType: { File: 1, Directory: 2 },
+  workspace: { fs: { stat: async (u) => { const st = fs.statSync(u.fsPath); return { type: st.isDirectory() ? 2 : 1 }; } } },
+});
+const done = (async () => {
+  const plan = await planTree({ fsPath: tmp }, 'ツリー\nmy-app/\n  src/\n    main.ts\n  docs/guide.md\n  .github/\n    ci.yml\n  README.md\n  ...');
+  const names = (xs) => xs.map((x) => x.rel + (x.folder ? '/' : '')).join(' ');
+  assert.strictEqual(names(plan.create), 'my-app/docs/ my-app/docs/guide.md my-app/.github/ my-app/.github/ci.yml');
+  assert.strictEqual(names(plan.exists), 'my-app/ my-app/README.md');
+  assert.strictEqual(names(plan.conflict), 'my-app/src/ my-app/src/main.ts');
+  assert.throws(() => engine.treePaths('ツリー\na\n  ../x'), /使えません/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+})();
+
+done.then(() => console.log('ok: すべてのテストに通りました')).catch((e) => { console.error(e); process.exit(1); });

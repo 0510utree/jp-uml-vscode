@@ -19,7 +19,7 @@ const engine = (function () {
 let obsidian = null;
 try { obsidian = require('obsidian'); } catch (_) { /* Node から使うとき */ }
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const FS = 14;                   // 文字サイズ(px)
 const LH = Math.round(FS * 1.4); // 行の高さ
 
@@ -801,6 +801,42 @@ function parseTree(lines, h, fm, warnings) {
   model.noteSt = resolveStyle(model, model.kindClasses.note || [], null, 0, warnings);
   model.classAssign = []; model.styles = [];
   return model;
+}
+
+// ツリー図を、実際に作るフォルダ・ファイルの一覧にする（ツリー図の書き起こし用）
+// 返す path は「/」区切りの相対パス。「.」は飛ばし、「..」や使えない文字のある名前は誤りにする。「...」の行は作らない
+const BAD_NAME = /[<>:"|?*\u0000-\u001f]/;
+function treePaths(src) {
+  const model = typeof src === 'string' ? parse(src) : src;
+  if (model.type !== 'tree') throw new JpUmlError(0, 'ツリー図ではありません');
+  const out = []; const seen = new Map();
+  for (const it of model.items) {
+    if (it.more) continue;
+    let hidden = false;
+    for (let p = it.parent; p; p = p.parent) if (p.more) hidden = true;
+    if (hidden) continue;
+    const parts = [];
+    for (let p = it; p; p = p.parent) parts.unshift(...p.name.split(/[\\/]+/));
+    const segs = parts.map((x) => x.trim()).filter((x) => x && x !== '.');
+    for (const x of segs) {
+      if (x === '..' || BAD_NAME.test(x) || /[. ]$/.test(x)) throw new JpUmlError(it.ln, `「${it.name}」はフォルダ名・ファイル名に使えません`);
+    }
+    if (!segs.length) continue;
+    const path = segs.join('/');
+    const prev = seen.get(path);
+    if (prev) { if (prev.folder !== it.folder) throw new JpUmlError(it.ln, `「${path}」がフォルダとファイルの両方で書かれています`); continue; }
+    const e = { path, folder: it.folder, ln: it.ln };
+    seen.set(path, e); out.push(e);
+  }
+  // ファイルの途中のフォルダとして使われている名前が、ファイルとしても書かれていないか
+  for (const e of out) {
+    const segs = e.path.split('/');
+    for (let k = 1; k < segs.length; k++) {
+      const up = seen.get(segs.slice(0, k).join('/'));
+      if (up && !up.folder) throw new JpUmlError(up.ln, `「${up.path}」はファイルですが、その中に「${segs[k]}」があります（フォルダなら末尾に / を付けてください）`);
+    }
+  }
+  return out;
 }
 
 // 見た目の設定（テーマ・手書き風・文字の大きさ・余白・読み上げ用の説明）
@@ -3179,7 +3215,7 @@ function render(src, options = {}) {
   return { svg, warnings: [...new Set(warnings)] };
 }
 
-const engine = { render, parse, JpUmlError, VERSION };
+const engine = { render, parse, treePaths, JpUmlError, VERSION };
 
 // ================================================================ Obsidian プラグイン
 
@@ -3295,6 +3331,35 @@ if (obsidian) {
   };
   const safeName = (s) => String(s).replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80);
 
+  // 作る前の確認画面: どこに・何を作るか、すでにあって触らないもの、作れないもの
+  class TreeConfirm extends obsidian.Modal {
+    constructor(app, plan, onOk) { super(app); this.plan = plan; this.onOk = onOk; }
+    onOpen() {
+      const { contentEl } = this; const p = this.plan;
+      contentEl.addClass('jp-uml-confirm');
+      contentEl.createEl('h3', { text: 'ツリー図からフォルダ・ファイルを作成' });
+      const nf = p.create.filter((x) => x.folder).length; const nfile = p.create.length - nf;
+      contentEl.createEl('p', { text: `作成する場所: ${p.base ? `「${p.base}」（このノートと同じフォルダ）` : 'Vault の一番上（このノートと同じ場所）'}` });
+      contentEl.createEl('p', { text: `フォルダ ${nf} 個・ファイル ${nfile} 個を作ります。ファイルの中身は空です。` });
+      const show = (title, xs) => {
+        if (!xs.length) return;
+        contentEl.createEl('div', { cls: 'jp-uml-confirm-title', text: title });
+        const ul = contentEl.createEl('ul');
+        xs.slice(0, 40).forEach((x) => ul.createEl('li', { text: `${x.rel}${x.folder ? '/' : ''}` }));
+        if (xs.length > 40) ul.createEl('li', { text: `ほか ${xs.length - 40} 個` });
+      };
+      show('作るもの', p.create);
+      show('すでにあるので、そのままにするもの', p.exists);
+      show('同じ名前の別の種類（ファイル／フォルダ）があるので作れないもの', p.conflict);
+      const bar = contentEl.createDiv({ cls: 'modal-button-container' });
+      const ok = bar.createEl('button', { cls: 'mod-cta', text: '作成' });
+      ok.disabled = !p.create.length;
+      ok.addEventListener('click', () => { this.close(); this.onOk(); });
+      bar.createEl('button', { text: 'キャンセル' }).addEventListener('click', () => this.close());
+    }
+    onClose() { this.contentEl.empty(); }
+  }
+
   class JpUmlPlugin extends obsidian.Plugin {
     // ノートと同じフォルダに「ノート名-図N.svg」（タイトルがあれば「ノート名-タイトル.svg」）で保存。同じ名前があれば上書き
     async saveSvg(node, src, el, mdCtx) {
@@ -3320,6 +3385,48 @@ if (obsidian) {
       return path;
     }
 
+    // ツリー図を、ノートと同じフォルダの下に、実際のフォルダ・ファイルとして作る（すでにあるものは触らない）
+    async planTree(src, mdCtx) {
+      const sourcePath = (mdCtx && mdCtx.sourcePath) || '';
+      const file = this.app.vault.getAbstractFileByPath(sourcePath);
+      const base = file && file.parent ? file.parent.path : sourcePath.split('/').slice(0, -1).join('/');
+      const at = (rel) => obsidian.normalizePath(base && base !== '/' ? `${base}/${rel}` : rel);
+      // 途中のフォルダ（src/main.ts の src など）も、作るものに入れる
+      const list = []; const seen = new Set();
+      for (const e of treePaths(src)) {
+        const segs = e.path.split('/');
+        for (let k = 1; k <= segs.length; k++) {
+          const rel = segs.slice(0, k).join('/');
+          if (seen.has(rel)) continue;
+          seen.add(rel);
+          list.push({ rel, path: at(rel), folder: k < segs.length || e.folder });
+        }
+      }
+      const adapter = this.app.vault.adapter;
+      const plan = { base: base && base !== '/' ? base : '', create: [], exists: [], conflict: [] };
+      for (const x of list) {
+        // 作れないものの中身も作れない
+        if (plan.conflict.some((c) => x.rel.startsWith(`${c.rel}/`))) { plan.conflict.push(x); continue; }
+        const st = await adapter.stat(x.path);
+        if (!st) plan.create.push(x);
+        else if ((st.type === 'folder') === x.folder) plan.exists.push(x);
+        else plan.conflict.push(x);
+      }
+      return plan;
+    }
+
+    async makeTree(plan) {
+      const vault = this.app.vault; const adapter = vault.adapter;
+      let folders = 0; let files = 0;
+      for (const x of plan.create) {
+        // 「.」で始まる名前は Obsidian のファイル一覧に出ないので、直接書く
+        const hidden = x.path.split('/').some((seg) => seg.startsWith('.'));
+        if (x.folder) { if (hidden) await adapter.mkdir(x.path); else await vault.createFolder(x.path); folders++; }
+        else { if (hidden) await adapter.write(x.path, ''); else await vault.create(x.path, ''); files++; }
+      }
+      return { folders, files };
+    }
+
     onload() {
       this.registerMarkdownCodeBlockProcessor('jp_uml', (src, el, mdCtx) => {
         el.addClass('jp-uml-container');
@@ -3338,6 +3445,8 @@ if (obsidian) {
               else this.app.workspace.openLinkText(href, (mdCtx && mdCtx.sourcePath) || '', target === '_blank');
             });
           });
+          let isTree = false;
+          try { isTree = parse(src).type === 'tree'; } catch (_) { /* 描けているので起きない */ }
           const tools = el.createDiv({ cls: 'jp-uml-tools' });
           const saveBtn = tools.createEl('button', { cls: 'jp-uml-save', text: 'SVGで保存' });
           saveBtn.addEventListener('click', async () => {
@@ -3354,6 +3463,26 @@ if (obsidian) {
             await navigator.clipboard.writeText(standaloneSvg(node));
             new obsidian.Notice('SVG をコピーしました');
           });
+          if (isTree) {
+            const mk = tools.createEl('button', { cls: 'jp-uml-make', text: 'フォルダ・ファイルを作成' });
+            mk.addEventListener('click', async () => {
+              try {
+                const plan = await this.planTree(src, mdCtx);
+                if (!plan.create.length && !plan.conflict.length) { new obsidian.Notice('ツリーのフォルダ・ファイルは、すべてもうあります'); return; }
+                new TreeConfirm(this.app, plan, async () => {
+                  try {
+                    const r = await this.makeTree(plan);
+                    new obsidian.Notice(`フォルダ ${r.folders} 個・ファイル ${r.files} 個を作成しました`);
+                  } catch (e) {
+                    console.error(e);
+                    new obsidian.Notice(`作成の途中で失敗しました（${e && e.message}）`);
+                  }
+                }).open();
+              } catch (e) {
+                new obsidian.Notice(e instanceof JpUmlError ? `作成できません: ${e.message}` : `作成できません（${e && e.message}）`);
+              }
+            });
+          }
           if (warnings.length) el.createEl('div', { cls: 'jp-uml-warn', text: warnings.map((w) => `⚠ ${w}`).join('\n') });
         } catch (e) {
           el.createEl('pre', { cls: 'jp-uml-error', text: `jp_uml: ${e instanceof JpUmlError ? e.message : `描画に失敗しました（${e && e.message}）`}` });

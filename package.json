@@ -2,40 +2,107 @@
   "name": "jp-uml",
   "displayName": "JP UML Diagrams",
   "description": "Draw flowcharts, sequence diagrams, class diagrams and file trees in the Markdown preview with a Mermaid-based syntax that is easy to write in Japanese.",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "publisher": "ueda-i",
   "license": "MIT",
-  "author": { "name": "ueda_i" },
-  "repository": { "type": "git", "url": "https://github.com/0510utree/jp-uml-vscode.git" },
+  "author": {
+    "name": "ueda_i"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/0510utree/jp-uml-vscode.git"
+  },
   "homepage": "https://github.com/0510utree/jp-uml-vscode#readme",
-  "bugs": { "url": "https://github.com/0510utree/jp-uml-vscode/issues" },
-  "engines": { "vscode": "^1.75.0" },
-  "categories": ["Visualization", "Other"],
-  "keywords": ["uml", "diagram", "flowchart", "sequence diagram", "class diagram", "tree", "mermaid", "markdown", "japanese", "図"],
+  "bugs": {
+    "url": "https://github.com/0510utree/jp-uml-vscode/issues"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "uml",
+    "diagram",
+    "flowchart",
+    "sequence diagram",
+    "class diagram",
+    "tree",
+    "mermaid",
+    "markdown",
+    "japanese",
+    "図"
+  ],
   "icon": "media/icon.png",
   "main": "./src/extension.js",
-  "activationEvents": ["onLanguage:markdown"],
+  "activationEvents": [
+    "onLanguage:markdown"
+  ],
   "contributes": {
     "markdown.markdownItPlugins": true,
-    "markdown.previewScripts": ["./media/jp-uml-preview.js"],
-    "markdown.previewStyles": ["./media/jp-uml-preview.css"],
+    "markdown.previewScripts": [
+      "./media/jp-uml-preview.js"
+    ],
+    "markdown.previewStyles": [
+      "./media/jp-uml-preview.css"
+    ],
     "commands": [
-      { "command": "jpUml.saveAll", "title": "このノートの図をすべて SVG で保存", "category": "JP UML" },
-      { "command": "jpUml.saveSvg", "title": "図を SVG で保存", "category": "JP UML" },
-      { "command": "jpUml.copySvg", "title": "図を SVG としてコピー", "category": "JP UML" }
+      {
+        "command": "jpUml.saveAll",
+        "title": "このノートの図をすべて SVG で保存",
+        "category": "JP UML"
+      },
+      {
+        "command": "jpUml.saveSvg",
+        "title": "図を SVG で保存",
+        "category": "JP UML"
+      },
+      {
+        "command": "jpUml.copySvg",
+        "title": "図を SVG としてコピー",
+        "category": "JP UML"
+      },
+      {
+        "command": "jpUml.createTree",
+        "title": "ツリー図からフォルダ・ファイルを作成",
+        "category": "JP UML"
+      }
     ],
     "menus": {
       "commandPalette": [
-        { "command": "jpUml.saveAll", "when": "editorLangId == markdown" },
-        { "command": "jpUml.saveSvg", "when": "editorLangId == markdown" },
-        { "command": "jpUml.copySvg", "when": "editorLangId == markdown" }
+        {
+          "command": "jpUml.saveAll",
+          "when": "editorLangId == markdown"
+        },
+        {
+          "command": "jpUml.saveSvg",
+          "when": "editorLangId == markdown"
+        },
+        {
+          "command": "jpUml.copySvg",
+          "when": "editorLangId == markdown"
+        },
+        {
+          "command": "jpUml.createTree",
+          "when": "editorLangId == markdown"
+        }
       ]
     },
     "configuration": {
       "title": "JP UML Diagrams",
       "properties": {
-        "jpUml.codeLens": { "type": "boolean", "default": true, "description": "```jp_uml ブロックの上に「SVG で保存」「SVG をコピー」を表示する" },
-        "jpUml.diagnostics": { "type": "boolean", "default": true, "description": "記法の誤りを「問題」パネルとエディタの波線で知らせる" }
+        "jpUml.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "```jp_uml ブロックの上に「SVG で保存」「SVG をコピー」（ツリー図では「フォルダ・ファイルを作成」も）を表示する"
+        },
+        "jpUml.diagnostics": {
+          "type": "boolean",
+          "default": true,
+          "description": "記法の誤りを「問題」パネルとエディタの波線で知らせる"
+        }
       }
     }
   },

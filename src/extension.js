@@ -40,6 +40,10 @@ async function pickBlock(doc, index, editor) {
   const blocks = findBlocks(doc.getText());
   if (!blocks.length) { vscode.window.showInformationMessage('このファイルに ```jp_uml ブロックはありません'); return null; }
   if (Number.isInteger(index)) return blocks[index] || null;
+  return pickBlockFrom(blocks, editor, doc);
+}
+
+async function pickBlockFrom(blocks, editor, doc) {
   if (editor && editor.document === doc) {
     const line = editor.selection.active.line;
     const hit = blocks.find((b) => line >= b.fenceLine && line <= b.endLine);
@@ -112,6 +116,80 @@ async function cmdCopy(uri, index) {
   } catch (e) { vscode.window.showErrorMessage(`SVG をコピーできませんでした: ${errorText(e)}`); }
 }
 
+// ---------------------------------------------------------------- ツリー図からフォルダ・ファイルを作る
+
+const isTreeBlock = (b) => { try { return engine.parse(b.src).type === 'tree'; } catch (_) { return false; } };
+
+// 作るものの一覧: 途中のフォルダも入れ、すでにあるもの・別の種類があって作れないものに分ける
+async function planTree(baseUri, src) {
+  const list = []; const seen = new Set();
+  for (const e of engine.treePaths(src)) {
+    const segs = e.path.split('/');
+    for (let k = 1; k <= segs.length; k++) {
+      const rel = segs.slice(0, k).join('/');
+      if (seen.has(rel)) continue;
+      seen.add(rel);
+      list.push({ rel, uri: vscode.Uri.joinPath(baseUri, ...segs.slice(0, k)), folder: k < segs.length || e.folder });
+    }
+  }
+  const plan = { create: [], exists: [], conflict: [] };
+  for (const x of list) {
+    if (plan.conflict.some((c) => x.rel.startsWith(`${c.rel}/`))) { plan.conflict.push(x); continue; }
+    let st = null;
+    try { st = await vscode.workspace.fs.stat(x.uri); } catch (_) { /* ない */ }
+    if (!st) plan.create.push(x);
+    else if (((st.type & vscode.FileType.Directory) !== 0) === x.folder) plan.exists.push(x);
+    else plan.conflict.push(x);
+  }
+  return plan;
+}
+
+const listText = (xs) => xs.slice(0, 30).map((x) => `  ${x.rel}${x.folder ? '/' : ''}`).join('\n') + (xs.length > 30 ? `\n  ほか ${xs.length - 30} 個` : '');
+
+async function cmdCreateTree(uri, index) {
+  const doc = await targetDoc(uri);
+  if (!doc) return;
+  const blocks = findBlocks(doc.getText()).filter(isTreeBlock);
+  if (!blocks.length) { vscode.window.showInformationMessage('このファイルにツリー図はありません'); return; }
+  let block = Number.isInteger(index) ? blocks.find((b) => b.index === index) : null;
+  if (!block) block = await pickBlockFrom(blocks, vscode.window.activeTextEditor, doc);
+  if (!block) return;
+  try {
+    engine.treePaths(block.src);
+  } catch (e) { vscode.window.showErrorMessage(`作成できません: ${errorText(e)}`); return; }
+  let base = doc.isUntitled ? null : vscode.Uri.joinPath(doc.uri, '..');
+  for (;;) {
+    if (!base) {
+      const picked = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: 'ここに作成' });
+      if (!picked || !picked.length) return;
+      base = picked[0];
+    }
+    const plan = await planTree(base, block.src);
+    if (!plan.create.length && !plan.conflict.length) { vscode.window.showInformationMessage('ツリーのフォルダ・ファイルは、すべてもうあります'); return; }
+    const nf = plan.create.filter((x) => x.folder).length;
+    const detail = [
+      `作成する場所: ${base.fsPath}`,
+      `フォルダ ${nf} 個・ファイル ${plan.create.length - nf} 個を作ります（ファイルの中身は空です）。`,
+      plan.create.length ? `\n作るもの:\n${listText(plan.create)}` : '',
+      plan.exists.length ? `\nすでにあるので、そのままにするもの:\n${listText(plan.exists)}` : '',
+      plan.conflict.length ? `\n同じ名前の別の種類（ファイル／フォルダ）があるので作れないもの:\n${listText(plan.conflict)}` : '',
+    ].filter(Boolean).join('\n');
+    const items = plan.create.length ? ['作成', '場所を選ぶ…'] : ['場所を選ぶ…'];
+    const ans = await vscode.window.showWarningMessage('ツリー図からフォルダ・ファイルを作成', { modal: true, detail }, ...items);
+    if (ans === '場所を選ぶ…') { base = null; continue; }
+    if (ans !== '作成') return;
+    let folders = 0; let files = 0;
+    try {
+      for (const x of plan.create) {
+        if (x.folder) { await vscode.workspace.fs.createDirectory(x.uri); folders++; }
+        else { await vscode.workspace.fs.writeFile(x.uri, new Uint8Array()); files++; }
+      }
+      vscode.window.showInformationMessage(`フォルダ ${folders} 個・ファイル ${files} 個を作成しました`);
+    } catch (e) { vscode.window.showErrorMessage(`作成の途中で失敗しました（${e && e.message}）。作成済み: フォルダ ${folders} 個・ファイル ${files} 個`); }
+    return;
+  }
+}
+
 // ---------------------------------------------------------------- CodeLens（ブロックの上のボタン）
 
 class LensProvider {
@@ -123,6 +201,7 @@ class LensProvider {
       return [
         new vscode.CodeLens(range, { title: 'SVG で保存', command: 'jpUml.saveSvg', arguments: [doc.uri, b.index] }),
         new vscode.CodeLens(range, { title: 'SVG をコピー', command: 'jpUml.copySvg', arguments: [doc.uri, b.index] }),
+        ...(isTreeBlock(b) ? [new vscode.CodeLens(range, { title: 'フォルダ・ファイルを作成', command: 'jpUml.createTree', arguments: [doc.uri, b.index] })] : []),
       ];
     });
   }
@@ -177,6 +256,7 @@ function activate(context) {
     vscode.commands.registerCommand('jpUml.saveSvg', cmdSave),
     vscode.commands.registerCommand('jpUml.saveAll', cmdSaveAll),
     vscode.commands.registerCommand('jpUml.copySvg', cmdCopy),
+    vscode.commands.registerCommand('jpUml.createTree', cmdCreateTree),
     vscode.languages.registerCodeLensProvider({ language: 'markdown' }, lens),
     vscode.workspace.onDidOpenTextDocument(check),
     vscode.workspace.onDidChangeTextDocument((e) => later(e.document)),
@@ -194,4 +274,4 @@ function activate(context) {
 
 function deactivate() {}
 
-module.exports = { activate, deactivate, markdownItPlugin, diagnosticsFor };
+module.exports = { activate, deactivate, markdownItPlugin, diagnosticsFor, planTree };
