@@ -62,3 +62,11 @@ npm run release:check
 
 片方だけのときは `--only obsidian` か `--only vscode` を付けます。確認を省くときは `--yes`。
 GitHub の API は1時間に60回までです。足りないときは環境変数 `GITHUB_TOKEN` を設定してください。
+
+## VS Code マーケットプレイスへの自動公開
+
+GitHub Actions が Trusted Publishing（OIDC）でマーケットプレイスに公開します。トークンは要りません。
+最初に1回だけ、https://marketplace.visualstudio.com/manage の発行者 `ueda-i` →「Trusted Publishing」→「Create」で、
+Repository owner `0510utree`・Repository `jp-uml-vscode`・Workflow `release.yml`（Environment は空）を登録してください。
+登録していないときは公開の手順だけが失敗し（リリース全体は止まりません）、リリース用ツールが手作業でのアップロードを知らせます。
+

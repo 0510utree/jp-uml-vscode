@@ -1,4 +1,6 @@
-# タグ（例: 1.3.0）を push すると、テスト → .vsix を作る → GitHub のリリースに添付 →（トークンがあれば）マーケットプレイスに公開
+# タグ（例: 1.3.0）を push すると、テスト → .vsix を作る → GitHub のリリースに添付 → VS Code マーケットプレイスに公開
+# マーケットプレイスへは Trusted Publishing（OIDC）で公開する。トークン（PAT）は要らない。
+# 先に、マーケットプレイスの発行者のページの「Trusted Publishing」で、このリポジトリと release.yml を登録しておくこと
 name: Release
 
 on:
@@ -8,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write   # マーケットプレイスへの公開（Trusted Publishing）に使う
 
 jobs:
   release:
@@ -31,13 +34,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "${GITHUB_REF_NAME}" "jp-uml-${GITHUB_REF_NAME}.vsix" --title "${GITHUB_REF_NAME}" --generate-notes
-      # Visual Studio Marketplace（リポジトリの Secrets に VSCE_PAT があるときだけ）
+      # VS Code マーケットプレイス（Trusted Publishing。登録がまだなら失敗するが、GitHub のリリースはできているので、
+      # リリース全体は止めない。そのときは .vsix を手でアップロードする）
       - name: Publish to Visual Studio Marketplace
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: |
-          if [ -z "$VSCE_PAT" ]; then echo "VSCE_PAT がないので、マーケットプレイスへの公開は飛ばします"; exit 0; fi
-          npx --yes @vscode/vsce publish --packagePath "jp-uml-${GITHUB_REF_NAME}.vsix"
+        continue-on-error: true
+        run: npx --yes @vscode/vsce publish --oidc --packagePath "jp-uml-${GITHUB_REF_NAME}.vsix"
       # Open VSX（Cursor・VSCodium など向け。Secrets に OVSX_PAT があるときだけ）
       - name: Publish to Open VSX
         env:

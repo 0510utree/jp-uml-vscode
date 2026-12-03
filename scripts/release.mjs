@@ -232,7 +232,7 @@ function nextSteps(keys, v, store) {
   let n = 0;
   if (keys.includes('obsidian')) emit('step', `${++n}. community.obsidian.md で「Check for new releases」を押す`);
   if (keys.includes('vscode') && store.marketplaceBehind) {
-    emit('step', `${++n}. VS Code マーケットプレイスに .vsix を上げる（リポジトリの Secrets に VSCE_PAT があれば自動です）`);
+    emit('step', `${++n}. VS Code マーケットプレイスに .vsix を上げる（Trusted Publishing を登録していれば自動です。登録済みなら GitHub Actions の「Publish to Visual Studio Marketplace」の記録を見てください）`);
     emit('step', `   ダウンロード: https://github.com/${TARGETS.vscode.repo}/releases/download/${v}/jp-uml-${v}.vsix`);
     emit('step', '   https://marketplace.visualstudio.com/manage →「JP UML Diagrams」の ⋮ →「Update」');
   }
