@@ -12,6 +12,7 @@ const { markdownItPlugin, diagnosticsFor, planTree, treeBlockOf } = require('../
 const { findBlocks, labelOf } = require('../src/blocks.js');
 const { standaloneSvg } = require('../src/bake.js');
 const engine = require('../engine/jp-uml.js');
+const iconOf = require('../src/icons.js').makeIconLookup(require('../media/lucide-icons.json'), engine.iconCandidates);
 
 const md = `# テスト
 
@@ -72,19 +73,23 @@ const cases = [
   'シーケンス\n  U=利用者 A=受付\n  U->>A: 依頼\n  alt 成功\n    A-->>U: 完了\n  end\n  Note over U,A: # 見出し<br>本文\n  alt: 赤',
   'クラス図\n  動物 <|-- 犬\n  動物 : +int 年齢',
   'ツリー\nsrc/   # ソース\n  a.md\n  .md: 紫\n  説明: 青',
+  'フロー\n  A[fa:fa-home 家] --> B[fa:fa-user 人]\n  B --> C[lucide:database]\n  赤: B',
   '---\nconfig:\n  theme: dark\n---\nフロー\n  A --> B',
 ];
 const outDir = path.join(__dirname, '../test-out');
 fs.mkdirSync(outDir, { recursive: true });
 cases.forEach((src, i) => {
-  const s = standaloneSvg(engine.render(src).svg);
+  const s = standaloneSvg(engine.render(src, { icon: iconOf }).svg);
   assert.ok(!/<style|class=|var\(|rgba\(/.test(s), `case ${i}: CSS が残っている`);
   assert.ok(!/fill="#[0-9a-f]{8}"/i.test(s), `case ${i}: 8桁の色が残っている`);
   assert.ok(/<rect x="[-\d.]+" y="[-\d.]+" width="[\d.]+" height="[\d.]+" fill="/.test(s), `case ${i}: 背景がない`);
   assert.ok(/<svg[^>]* font-family="/.test(s), `case ${i}: 文字の書体がない`);
   fs.writeFileSync(path.join(outDir, `case${i}.svg`), s);
 });
-const dark = fs.readFileSync(path.join(outDir, 'case4.svg'), 'utf8');
+const icon = fs.readFileSync(path.join(outDir, 'case4.svg'), 'utf8');
+assert.ok(!/currentColor/.test(icon), 'currentColor が残っている');
+assert.ok(/<path d="M15 21v-8a1 1 0 0 0-1-1h-4/.test(icon), 'house のアイコンがない');
+const dark = fs.readFileSync(path.join(outDir, 'case5.svg'), 'utf8');
 assert.ok(/<rect [^>]*fill="#333333"/.test(dark), 'dark テーマの背景');
 
 // 5. ツリー図から作るものの一覧（実際のフォルダで、すでにあるもの・作れないものを分ける）

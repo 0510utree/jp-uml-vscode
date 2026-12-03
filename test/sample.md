@@ -57,3 +57,12 @@ my-app/
 フロー
   A -->
 ```
+
+## アイコン
+
+```jp_uml
+フロー 横
+  利用者[fa:fa-user 利用者] --> 画面[fa:fa-desktop 画面]
+  画面 --> DB@{ icon: "lucide:database", label: "データベース" }
+  画面 --> 通知[fa:fa-envelope メール]
+```

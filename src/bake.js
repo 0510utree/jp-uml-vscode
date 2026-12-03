@@ -103,14 +103,14 @@ function standaloneSvg(svg, opt = {}) {
   const styleM = /<style>([\s\S]*?)<\/style>/.exec(svg);
   const rules = styleM ? parseRules(styleM[1]) : [];
   let src = styleM ? svg.replace(styleM[0], '') : svg;
-  const out = []; const stack = []; const varStack = [];
+  const out = []; const stack = []; const varStack = []; const colorStack = [];
   const re = /<(\/?)([\w:-]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>/g;
   let last = 0; let m; let rootDone = false; let bg = opt.background || null;
   while ((m = re.exec(src))) {
     out.push(src.slice(last, m.index)); last = re.lastIndex;
     if (!m[2]) continue;
     const [, closing, tag, rest, self] = m;
-    if (closing) { stack.pop(); varStack.pop(); out.push(m[0]); continue; }
+    if (closing) { stack.pop(); varStack.pop(); colorStack.pop(); out.push(m[0]); continue; }
     const attrs = readAttrs(rest);
     const get = (k) => { const a = attrs.find((x) => x[0] === k); return a ? a[1] : null; };
     const cls = new Set((get('class') || '').split(/\s+/).filter(Boolean));
@@ -141,6 +141,11 @@ function standaloneSvg(svg, opt = {}) {
       else v = v.replace(/(\d)px\b/g, '$1');
       set.set(k, v);
     }
+    // currentColor（アイコンの線の色など）は、読めないソフトがあるので実際の色にする
+    const cur = (set.get('color') && set.get('color') !== 'currentColor' ? set.get('color') : null) || colorStack[colorStack.length - 1] || '#1f2329';
+    colorStack.push(cur);
+    for (const k of ['fill', 'stroke']) if (set.get(k) === 'currentColor') set.set(k, cur);
+    set.delete('color');
     if (isRoot) {
       rootDone = true;
       if (!bg) { const b = resolveVars(vars['--jp-uml-bg'] || props.background || '#ffffff', vars); bg = b && b !== 'transparent' ? splitColor(b).c : '#ffffff'; }
@@ -149,7 +154,7 @@ function standaloneSvg(svg, opt = {}) {
     }
     const attrText = [...set].map(([k, v]) => ` ${k}="${escAttr(v)}"`).join('');
     out.push(`<${tag}${attrText}${self ? '/' : ''}>`);
-    if (self) { stack.pop(); varStack.pop(); }
+    if (self) { stack.pop(); varStack.pop(); colorStack.pop(); }
     if (isRoot) {
       // 背景を四角でも敷く（style の背景を無視するソフトがあるため）
       const vb = (get('viewBox') || '').split(/[\s,]+/).map(Number);

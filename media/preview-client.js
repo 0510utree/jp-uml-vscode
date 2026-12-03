@@ -82,6 +82,7 @@ async function copyText(text) {
 }
 
 // ---------------------------------------------------------------- 描画
+const iconOf = makeIconLookup(ICONS, engine.iconCandidates);
 function renderBlock(el, measure) {
   const srcEl = el.querySelector(':scope > .jp-uml-src');
   if (!srcEl) return;
@@ -90,7 +91,7 @@ function renderBlock(el, measure) {
   el.querySelectorAll(':scope > :not(.jp-uml-src)').forEach((x) => x.remove());
   el.dataset.jpUmlDone = src;
   try {
-    const { svg, warnings } = engine.render(src, { measure });
+    const { svg, warnings } = engine.render(src, { measure, icon: iconOf });
     const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
     const node = document.importNode(doc.documentElement, true);
     el.appendChild(node);

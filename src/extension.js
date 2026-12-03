@@ -8,6 +8,8 @@ const path = require('path');
 const engine = require('../engine/jp-uml.js');
 const { findBlocks, labelOf, safeName } = require('./blocks.js');
 const { standaloneSvg } = require('./bake.js');
+const { makeIconLookup } = require('./icons.js');
+const iconOf = makeIconLookup(require('../media/lucide-icons.json'), engine.iconCandidates);
 
 // ---------------------------------------------------------------- Markdown プレビュー
 
@@ -27,7 +29,7 @@ function markdownItPlugin(md) {
 // ---------------------------------------------------------------- SVG の保存・コピー
 
 function renderBlock(block) {
-  const { svg } = engine.render(block.src);
+  const { svg } = engine.render(block.src, { icon: iconOf });
   return standaloneSvg(svg);
 }
 
@@ -277,7 +279,7 @@ function diagnosticsFor(text) {
   for (const b of findBlocks(text)) {
     if (!b.src.trim()) continue;
     try {
-      const { warnings } = engine.render(b.src);
+      const { warnings } = engine.render(b.src, { icon: iconOf });
       for (const w of warnings) {
         const m = /^(\d+)行目: ([\s\S]*)$/.exec(w);
         out.push({ line: m ? lineOf(b, +m[1]) : b.fenceLine, message: m ? m[2] : w, severity: 'warning' });

@@ -153,6 +153,7 @@
     "package": "npx --yes @vscode/vsce package"
   },
   "devDependencies": {
+    "lucide-static": "^0.460.0",
     "markdown-it": "^14.1.0"
   }
 }

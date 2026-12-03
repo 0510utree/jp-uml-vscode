@@ -15,6 +15,7 @@ Draw flowcharts, sequence diagrams, class diagrams and file trees in the VS Code
 - **ツリー図からフォルダ・ファイルを作成**：ツリー図の上に出る「フォルダ・ファイルを作成」で、ノートと同じフォルダ（または選んだフォルダ）の下に、図のとおりのフォルダと空のファイルを作ります。作る前に一覧で確認でき、すでにあるものは上書きしません
 - **フォルダからツリー図を作成**：エクスプローラーでフォルダを右クリック →「ツリー図としてコピー」。コマンド「フォルダからツリー図を挿入」なら、Markdown のカーソルの位置に入れます。読まない名前は設定 `jpUml.treeExclude` で変えられます
 - **誤りのお知らせ**：書き方の誤りは、プレビューの図の代わりに表示し、エディタにも波線と「問題」パネルで出します
+- **アイコン**：Lucide のアイコン（約1500個）を同梱しています。`fa:fa-user` のような Font Awesome の名前は、同じ意味の Lucide のアイコンで描きます。アイコンの形（`A@{ icon: "lucide:house" }`）では Lucide の名前も使えます。保存した SVG にもそのまま入ります
 - **テーマに合わせた色**：ライト・ダークのどちらでも見やすい色で描きます
 
 ## 書き方の例
@@ -91,7 +92,6 @@ my-app/
 
 ## 注意
 
-- `fa:fa-user` などのアイコンは、Obsidian 版でだけ表示されます（VS Code 版では「?」の四角になります）
 - 保存した SVG の文字の幅は見積もりで決めるため、プレビューとわずかに違うことがあります
 - 外部への通信はしません。`click` のリンクは http(s) の URL だけ開けます
 
@@ -104,10 +104,10 @@ my-app/
 - **Create folders and files** above a file tree creates its folders and empty files next to the note (or in a folder you pick). Nothing is overwritten.
 - **Copy as tree diagram** on a folder in the Explorer (or the insert command) turns a folder into a file tree.
 - Syntax errors are shown in the preview, as squiggles in the editor, and in the Problems panel.
-- No network access. Font Awesome icons are only available in the Obsidian version.
+- About 1,500 Lucide icons are bundled. Font Awesome names such as `fa:fa-user` are drawn with the matching Lucide icon. No network access.
 
 The full syntax guide is at [github.com/0510utree/jp-uml](https://github.com/0510utree/jp-uml).
 
 ## License
 
-MIT
+MIT. Lucide icons are bundled under the ISC license; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

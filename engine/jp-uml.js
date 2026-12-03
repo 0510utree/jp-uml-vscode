@@ -3265,6 +3265,14 @@ const FA2LUCIDE = {
   'arrow-right': 'arrow-right', 'arrow-left': 'arrow-left', 'arrow-up': 'arrow-up', 'arrow-down': 'arrow-down', ban: 'ban',
 };
 
+// アイコンの名前（"fa:user"、"fa:fa-house"、"lucide:house"、"house" など）から、Lucide のアイコン名の候補を出す
+function iconCandidates(name) {
+  const m = /^([\w-]+):(.+)$/.exec(name || '');
+  const pack = m ? m[1] : ''; const raw = (m ? m[2] : name || '').replace(/^fa-/, '');
+  return (/^fa/.test(pack) ? [ownKey(FA2LUCIDE, raw), raw] : [raw]).filter(Boolean);
+}
+engine.iconCandidates = iconCandidates;
+
 if (obsidian) {
   let ctx = null;
   const canvasMeasure = () => {
@@ -3279,12 +3287,9 @@ if (obsidian) {
   const iconCache = new Map();
   const obsidianIcon = (name) => {
     if (iconCache.has(name)) return iconCache.get(name);
-    const m = /^([\w-]+):(.+)$/.exec(name || '');
-    const pack = m ? m[1] : ''; const raw = (m ? m[2] : name || '').replace(/^fa-/, '');
-    const cands = /^fa/.test(pack) ? [ownKey(FA2LUCIDE, raw), raw] : [raw];
     let out = null;
     if (typeof obsidian.getIcon === 'function') {
-      for (const c of cands.filter(Boolean)) {
+      for (const c of iconCandidates(name)) {
         const el = obsidian.getIcon(c) || obsidian.getIcon(`lucide-${c}`);
         if (el) { const xs = new XMLSerializer(); out = [...el.childNodes].map((n) => xs.serializeToString(n)).join(''); break; }
       }
