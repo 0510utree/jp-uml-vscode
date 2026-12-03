@@ -3,14 +3,14 @@
 //   npm run release:gui        ブラウザで画面が開く（このパソコンの中だけ: http://127.0.0.1:4317）
 //   PORT=5000 npm run release:gui    ポートを変える
 //   npm run release:gui -- --no-open ブラウザを自動で開かない
-// 中身は scripts/release.mjs と同じ（check / bump / release）。止めるときは Ctrl+C
+// 中身は scripts/release.mjs と同じ（check / changes / commit / bump / release）。止めるときは Ctrl+C
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runCommand, currentVersions } from './release.mjs';
+import { runCommand, currentVersions, pendingChanges } from './release.mjs';
 
 const PORT = Number(process.env.PORT) || 4317;
 const HOST = '127.0.0.1';
@@ -39,6 +39,7 @@ main{max-width:980px;margin:0 auto;padding:20px 24px 60px}
 label{color:var(--muted);font-size:13px}
 select,input{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
 input{width:110px}
+input.wide{flex:1;min-width:220px}
 button{font:inherit;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:6px;padding:6px 14px;cursor:pointer}
 button:hover:not(:disabled){border-color:var(--accent)}
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text);font-weight:600}
@@ -76,6 +77,13 @@ dialog .btns{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
       <button id="bRelease" class="primary">リリース…</button>
     </div>
     <div class="row">
+      <label for="msg">コミットのメッセージ</label>
+      <input id="msg" class="wide" placeholder="例: ツリー図の色を直す" maxlength="2000">
+      <button id="bChanges">変更を見る</button>
+      <button id="bCommit">コミット…</button>
+      <span class="hint">変更のあるリポジトリで、変更をすべてコミットします（push はリリースのときに行います）</span>
+    </div>
+    <div class="row">
       <label for="ver">新しいバージョン</label>
       <input id="ver" placeholder="1.5.0" pattern="\d+\.\d+\.\d+">
       <button id="bBump">バージョンを上げる</button>
@@ -85,8 +93,8 @@ dialog .btns{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
   <div id="status"></div>
   <div id="out"></div>
 </main>
-<dialog id="dlg"><h3>リリースしますか？</h3><p id="dlgText"></p><p class="hint">GitHub に push してタグを付けます。これは取り消しにくい操作です。</p>
-<div class="btns"><button id="dNo">やめる</button><button id="dYes" class="primary">リリースする</button></div></dialog>
+<dialog id="dlg"><h3 id="dlgTitle"></h3><p id="dlgText"></p><p class="hint" id="dlgHint"></p>
+<div class="btns"><button id="dNo">やめる</button><button id="dYes" class="primary"></button></div></dialog>
 <script>
 const TOKEN = new URLSearchParams(location.search).get('t') || '';
 const $ = (id) => document.getElementById(id);
@@ -141,14 +149,36 @@ $('bBump').onclick = () => {
   if (!/^\d+\.\d+\.\d+$/.test(v)) { alert('バージョンは 1.5.0 のような形で入れてください'); return; }
   run({ cmd: 'bump', rest: [v], only: only() }, 'バージョンを書きかえています');
 };
+let onYes = null;
+function confirmBox(title, text, hint, yesLabel, fn) {
+  $('dlgTitle').textContent = title; $('dlgText').textContent = text; $('dlgHint').textContent = hint; $('dYes').textContent = yesLabel;
+  onYes = fn; $('dlg').showModal();
+}
 $('bRelease').onclick = () => {
   const o = only();
   const what = o === 'obsidian' ? 'Obsidian 版 ' + versions.obsidian : o === 'vscode' ? 'VS Code 版 ' + versions.vscode : 'Obsidian 版 ' + versions.obsidian + ' と VS Code 版 ' + versions.vscode;
-  $('dlgText').textContent = what + ' をリリースします。先に確認とテストを行い、問題があれば push せずに止まります。';
-  $('dlg').showModal();
+  confirmBox('リリースしますか？', what + ' をリリースします。先に確認とテストを行い、問題があれば push せずに止まります。',
+    'GitHub に push してタグを付けます。これは取り消しにくい操作です。', 'リリースする',
+    () => run({ cmd: 'release', only: only(), yes: true }, 'リリースしています（GitHub Actions の完了まで数分かかります）'));
+};
+$('bChanges').onclick = () => run({ cmd: 'changes', only: only() }, '変更を調べています');
+$('bCommit').onclick = async () => {
+  const msg = $('msg').value.trim();
+  if (!msg) { alert('コミットのメッセージを入れてください'); $('msg').focus(); return; }
+  let n = null;
+  try { n = await (await api('/api/changes')).json(); } catch (e) { alert(e.message); return; }
+  const o = only();
+  const parts = [];
+  if (o !== 'vscode') parts.push('Obsidian 版 ' + n.obsidian + ' 件');
+  if (o !== 'obsidian') parts.push('VS Code 版 ' + n.vscode + ' 件');
+  const total = (o !== 'vscode' ? n.obsidian : 0) + (o !== 'obsidian' ? n.vscode : 0);
+  if (!total) { run({ cmd: 'changes', only: o }, '変更を調べています'); return; }
+  confirmBox('コミットしますか？', '「' + msg + '」として、変更（' + parts.join('、') + '）をすべてコミットします。',
+    'コミットは手元だけです。GitHub への push は、リリースのときに行います。', 'コミットする',
+    () => run({ cmd: 'commit', only: o, message: msg, yes: true }, 'コミットしています').then(() => { $('msg').value = ''; }));
 };
 $('dNo').onclick = () => $('dlg').close();
-$('dYes').onclick = () => { $('dlg').close(); run({ cmd: 'release', only: only(), yes: true }, 'リリースしています（GitHub Actions の完了まで数分かかります）'); };
+$('dYes').onclick = () => { $('dlg').close(); if (onYes) onYes(); };
 loadVersions();
 if (!TOKEN) $('out').innerHTML = '<div class="banner fail">ターミナルに表示された URL から開いてください</div>'; else $('bCheck').click();
 </script></body></html>`;
@@ -166,6 +196,9 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && url.pathname === '/api/versions') {
     try { return send(res, 200, 'application/json', JSON.stringify(currentVersions())); } catch (e) { return send(res, 500, 'text/plain; charset=utf-8', e.message); }
   }
+  if (req.method === 'GET' && url.pathname === '/api/changes') {
+    try { return send(res, 200, 'application/json', JSON.stringify(pendingChanges())); } catch (e) { return send(res, 500, 'text/plain; charset=utf-8', e.message); }
+  }
   if (req.method === 'POST' && url.pathname === '/api/run') {
     if (busy) return send(res, 409, 'text/plain; charset=utf-8', `ほかの操作（${busy}）の途中です`);
     let raw = '';
@@ -173,13 +206,14 @@ const server = http.createServer(async (req, res) => {
     let body;
     try { body = JSON.parse(raw || '{}'); } catch (_) { return send(res, 400, 'text/plain; charset=utf-8', '読めません'); }
     const opts = {
-      cmd: ['check', 'bump', 'release'].includes(body.cmd) ? body.cmd : 'unknown',
+      cmd: ['check', 'changes', 'commit', 'bump', 'release'].includes(body.cmd) ? body.cmd : 'unknown',
+      message: typeof body.message === 'string' ? body.message.slice(0, 2000) : null,
       rest: Array.isArray(body.rest) ? body.rest.filter((x) => /^\d+\.\d+\.\d+$/.test(x)).slice(0, 1) : [],
       only: body.only === 'obsidian' || body.only === 'vscode' ? body.only : null,
       dryRun: body.dryRun === true, yes: body.yes === true,
     };
     // リリースは画面の確認ダイアログで「リリースする」を押したときだけ（yes: true）
-    if (opts.cmd === 'release' && !opts.dryRun && !opts.yes) return send(res, 400, 'text/plain; charset=utf-8', '確認がありません');
+    if ((opts.cmd === 'release' && !opts.dryRun || opts.cmd === 'commit') && !opts.yes) return send(res, 400, 'text/plain; charset=utf-8', '確認がありません');
     busy = opts.cmd;
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
     const t0 = Date.now();

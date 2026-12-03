@@ -3,6 +3,8 @@
 //
 //   node scripts/release.mjs check                 いまの状態を確かめる（バージョン・未 push・タグ・リリース・公開先）
 //   node scripts/release.mjs bump 1.5.0            両方のバージョンを書きかえる（コミットはしない）
+//   node scripts/release.mjs changes               コミットしていない変更を見る
+//   node scripts/release.mjs commit "メッセージ"     変更をすべてコミットする（変更のあるリポジトリだけ。push はしない）
 //   node scripts/release.mjs release [--dry-run]   確認 → テスト → push とタグ → GitHub Actions を待つ → リリースを確かめる
 //     --only obsidian | --only vscode              片方だけ
 //     --yes                                        「push してよいか」の確認を省く
@@ -239,14 +241,69 @@ function nextSteps(keys, v, store) {
   if (!n) emit('step', 'なし');
 }
 
+// ---------------------------------------------------------------- 変更とコミット
+const STATUS = { M: '変更', A: '追加', D: '削除', R: '名前変更', C: 'コピー', '?': '新しいファイル', U: '衝突' };
+function changesOf(dir) {
+  let out;
+  // 行頭の空白に意味があるので、前後を削らずに読む
+  try { out = execFileSync('git', ['-c', 'core.quotepath=false', 'status', '--porcelain', '--untracked-files=all'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (_) { return []; }
+  if (!out.trim()) return [];
+  return out.split('\n').filter(Boolean).map((l) => {
+    const code = (l[0] !== ' ' && l[0] !== '?' ? l[0] : l[1]) || '?';
+    return { what: STATUS[code] || code, file: l.slice(3).replace(/^"(.*)"$/, '$1') };
+  });
+}
+
+function cmdChanges(o) {
+  const keys = o.only ? [o.only] : ['obsidian', 'vscode'];
+  let total = 0;
+  for (const key of keys) {
+    const t = TARGETS[key];
+    head(`${t.label}（${t.dir}）`);
+    const ch = changesOf(t.dir);
+    total += ch.length;
+    if (!ch.length) ok('コミットしていない変更はありません');
+    for (const c of ch) emit('step', `${c.what.padEnd(4, '　')}  ${c.file}`);
+    const ahead = tryGit(t.dir, 'rev-list', '--count', 'origin/main..HEAD');
+    if (ahead && ahead !== '0') info(`まだ push していないコミット: ${ahead} 件（リリースで push されます）`);
+  }
+  emit('done', total ? `コミットしていない変更が ${total} 件あります` : 'コミットしていない変更はありません');
+}
+
+function cmdCommit(o) {
+  const msg = String(o.message != null ? o.message : o.rest.join(' ')).trim();
+  if (!msg) die('コミットのメッセージを書いてください（例: node scripts/release.mjs commit "ツリー図の色を直す"）');
+  if (msg.length > 2000) die('メッセージが長すぎます（2000文字まで）');
+  const keys = o.only ? [o.only] : ['obsidian', 'vscode'];
+  let done = 0;
+  for (const key of keys) {
+    const t = TARGETS[key];
+    head(t.label);
+    const branch = tryGit(t.dir, 'rev-parse', '--abbrev-ref', 'HEAD');
+    if (branch !== 'main') { ng(`ブランチが main ではありません（${branch}）。コミットしません`); continue; }
+    const ch = changesOf(t.dir);
+    if (!ch.length) { info('変更がないので、コミットしません'); continue; }
+    for (const c of ch) emit('step', `${c.what.padEnd(4, '　')}  ${c.file}`);
+    try {
+      git(t.dir, 'add', '-A');
+      git(t.dir, 'commit', '-q', '-m', msg);
+      ok(`コミットしました: ${git(t.dir, 'log', '-1', '--format=%h %s')}（${ch.length} 件）`);
+      done++;
+    } catch (e) { ng(`コミットできませんでした: ${(e.stderr || e.message || '').toString().trim()}`); }
+  }
+  if (failed) emit('fail', `うまくいかなかったリポジトリがあります`);
+  else emit('done', done ? `${done} 個のリポジトリでコミットしました（push はリリースのときに行います）` : 'コミットする変更はありませんでした');
+}
+
 // ---------------------------------------------------------------- コマンド
 function parseArgs(argv) {
-  const o = { cmd: argv[0], rest: [], only: null, dryRun: false, yes: false };
+  const o = { cmd: argv[0], rest: [], only: null, dryRun: false, yes: false, message: null };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--only') o.only = argv[++i];
     else if (a === '--dry-run') o.dryRun = true;
     else if (a === '--yes' || a === '-y') o.yes = true;
+    else if (a === '-m' || a === '--message') o.message = argv[++i];
     else o.rest.push(a);
   }
   if (o.only && !TARGETS[o.only]) { console.error(`--only には obsidian か vscode を指定してください（「${o.only}」）`); process.exit(1); }
@@ -363,8 +420,10 @@ export async function runCommand(opts, onEvent) {
   try {
     if (o.cmd === 'check') await cmdCheck(o);
     else if (o.cmd === 'bump') cmdBump(o);
+    else if (o.cmd === 'changes') cmdChanges(o);
+    else if (o.cmd === 'commit') cmdCommit(o);
     else if (o.cmd === 'release') await cmdRelease(o);
-    else throw new Stop(`「${o.cmd}」というコマンドはありません（check / bump / release）`);
+    else throw new Stop(`「${o.cmd}」というコマンドはありません（check / changes / commit / bump / release）`);
     return { failed };
   } catch (e) {
     const msg = e instanceof Stop ? e.message : `思わぬ失敗: ${e && e.message}`;
@@ -374,6 +433,10 @@ export async function runCommand(opts, onEvent) {
 }
 
 // いまの各ファイルのバージョン（Web 画面の入力欄の初期値に使う）
+export function pendingChanges() {
+  return { obsidian: changesOf(OBSIDIAN_DIR).length, vscode: changesOf(VSCODE_DIR).length };
+}
+
 export function currentVersions() {
   return { obsidian: versionsOf('obsidian')['manifest.json'], vscode: versionsOf('vscode')['package.json'] };
 }
@@ -381,7 +444,7 @@ export function currentVersions() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const o = parseArgs(process.argv.slice(2));
   if (!o.cmd) {
-    console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 10).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+    console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 12).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
   } else {
     const r = await runCommand(o);
     process.exit(r.failed ? 1 : 0);
