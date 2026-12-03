@@ -42,6 +42,12 @@
     "onCommand:jpUml.copyFolderTree",
     "onCommand:jpUml.insertFolderTree"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
   "contributes": {
     "markdown.markdownItPlugins": true,
     "markdown.previewScripts": [
