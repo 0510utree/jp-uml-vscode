@@ -156,7 +156,9 @@
     "sync": "node scripts/sync-engine.js",
     "test": "node scripts/build.js && node scripts/test.js",
     "vscode:prepublish": "node scripts/build.js",
-    "package": "npx --yes @vscode/vsce package"
+    "package": "npx --yes @vscode/vsce package",
+    "release": "node scripts/release.mjs release",
+    "release:check": "node scripts/release.mjs check"
   },
   "devDependencies": {
     "lucide-static": "^0.460.0",

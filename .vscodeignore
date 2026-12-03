@@ -7,3 +7,4 @@ test-out/**
 media/preview-client.js
 公開手順.md
 *.vsix
+RELEASING.md
