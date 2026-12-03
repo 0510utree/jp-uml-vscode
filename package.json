@@ -158,7 +158,8 @@
     "vscode:prepublish": "node scripts/build.js",
     "package": "npx --yes @vscode/vsce package",
     "release": "node scripts/release.mjs release",
-    "release:check": "node scripts/release.mjs check"
+    "release:check": "node scripts/release.mjs check",
+    "release:gui": "node scripts/release-gui.mjs"
   },
   "devDependencies": {
     "lucide-static": "^0.460.0",

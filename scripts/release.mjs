@@ -32,13 +32,23 @@ const TARGETS = {
 
 // ---------------------------------------------------------------- 表示
 const C = process.stdout.isTTY ? { ok: '\x1b[32m', ng: '\x1b[31m', warn: '\x1b[33m', dim: '\x1b[2m', b: '\x1b[1m', end: '\x1b[0m' } : { ok: '', ng: '', warn: '', dim: '', b: '', end: '' };
+// 結果は「出来事」として出す。ターミナルでは色付きの文字に、Web 画面（release-gui.mjs）では画面の行になる
 let failed = 0;
-const ok = (s) => console.log(`  ${C.ok}✔${C.end} ${s}`);
-const ng = (s) => { failed++; console.log(`  ${C.ng}✘ ${s}${C.end}`); };
-const warn = (s) => console.log(`  ${C.warn}△ ${s}${C.end}`);
-const info = (s) => console.log(`  ${C.dim}${s}${C.end}`);
-const head = (s) => console.log(`\n${C.b}${s}${C.end}`);
-const die = (s) => { console.error(`\n${C.ng}${s}${C.end}`); process.exit(1); };
+let sink = null;
+const PRINT = {
+  head: (t) => `\n${C.b}${t}${C.end}`, sub: (t) => `  ${C.b}${t}${C.end}`, ok: (t) => `  ${C.ok}✔${C.end} ${t}`,
+  ng: (t) => `  ${C.ng}✘ ${t}${C.end}`, warn: (t) => `  ${C.warn}△ ${t}${C.end}`, info: (t) => `  ${C.dim}${t}${C.end}`,
+  step: (t) => `  ${t}`, done: (t) => `\n${C.ok}${t}${C.end}`, fail: (t) => `\n${C.ng}${t}${C.end}`,
+};
+const emit = (type, text) => { if (sink) sink({ type, text }); else console.log(PRINT[type](text)); };
+const ok = (s) => emit('ok', s);
+const ng = (s) => { failed++; emit('ng', s); };
+const warn = (s) => emit('warn', s);
+const info = (s) => emit('info', s);
+const head = (s) => emit('head', s);
+const sub = (s) => emit('sub', s);
+class Stop extends Error {}
+const die = (s) => { throw new Stop(s); };
 
 // ---------------------------------------------------------------- 道具
 const git = (dir, ...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -220,13 +230,13 @@ async function checkStores(keys, v) {
 function nextSteps(keys, v, store) {
   head('残っている手作業');
   let n = 0;
-  if (keys.includes('obsidian')) console.log(`  ${++n}. community.obsidian.md で「Check for new releases」を押す`);
+  if (keys.includes('obsidian')) emit('step', `${++n}. community.obsidian.md で「Check for new releases」を押す`);
   if (keys.includes('vscode') && store.marketplaceBehind) {
-    console.log(`  ${++n}. VS Code マーケットプレイスに .vsix を上げる（リポジトリの Secrets に VSCE_PAT があれば自動です）`);
-    console.log(`     ダウンロード: https://github.com/${TARGETS.vscode.repo}/releases/download/${v}/jp-uml-${v}.vsix`);
-    console.log('     https://marketplace.visualstudio.com/manage →「JP UML Diagrams」の ⋮ →「Update」');
+    emit('step', `${++n}. VS Code マーケットプレイスに .vsix を上げる（リポジトリの Secrets に VSCE_PAT があれば自動です）`);
+    emit('step', `   ダウンロード: https://github.com/${TARGETS.vscode.repo}/releases/download/${v}/jp-uml-${v}.vsix`);
+    emit('step', '   https://marketplace.visualstudio.com/manage →「JP UML Diagrams」の ⋮ →「Update」');
   }
-  if (!n) console.log('  なし');
+  if (!n) emit('step', 'なし');
 }
 
 // ---------------------------------------------------------------- コマンド
@@ -239,7 +249,7 @@ function parseArgs(argv) {
     else if (a === '--yes' || a === '-y') o.yes = true;
     else o.rest.push(a);
   }
-  if (o.only && !TARGETS[o.only]) die(`--only には obsidian か vscode を指定してください（「${o.only}」）`);
+  if (o.only && !TARGETS[o.only]) { console.error(`--only には obsidian か vscode を指定してください（「${o.only}」）`); process.exit(1); }
   return o;
 }
 
@@ -260,13 +270,12 @@ async function cmdCheck(o) {
   const cv = keys.includes('vscode') ? versionsOf('vscode')['package.json'] : versionsOf('obsidian')['manifest.json'];
   const store = await checkStores(keys, cv);
   if (store.marketplaceBehind) nextSteps(['vscode'], cv, store);
-  console.log(failed ? `\n${C.ng}直すところが ${failed} 件あります${C.end}` : `\n${C.ok}問題はありません${C.end}`);
-  process.exit(failed ? 1 : 0);
+  if (failed) emit('fail', `直すところが ${failed} 件あります`); else emit('done', '問題はありません');
 }
 
 function cmdBump(o) {
   const v = o.rest[0];
-  if (!/^\d+\.\d+\.\d+$/.test(v || '')) die('使い方: node scripts/release.mjs bump 1.5.0');
+  if (!/^\d+\.\d+\.\d+$/.test(v || '')) die('バージョンは 1.5.0 のような形で指定してください');
   const keys = o.only ? [o.only] : ['obsidian', 'vscode'];
   if (keys.includes('obsidian')) {
     const d = OBSIDIAN_DIR;
@@ -301,7 +310,7 @@ async function cmdRelease(o) {
   head('1. リリース前の確認');
   for (const key of keys) {
     const t = TARGETS[key];
-    console.log(`  ${C.b}${t.label}${C.end}`);
+    sub(t.label);
     ver[key] = checkVersions(key);
     await checkGit(t, ver[key], { forRelease: true });
     if (key === 'vscode' && fs.readFileSync(path.join(VSCODE_DIR, 'CHANGELOG.md'), 'utf8').includes('（変更点を書いてください）')) ng('CHANGELOG.md に「（変更点を書いてください）」が残っています');
@@ -313,7 +322,7 @@ async function cmdRelease(o) {
   }
   if (failed) die(`直すところが ${failed} 件あるので、リリースしません`);
   const plan = keys.map((k) => `${TARGETS[k].label} ${ver[k]}`).join('、');
-  if (o.dryRun) { console.log(`\n${C.ok}確認だけしました（--dry-run）。リリースできる状態です: ${plan}${C.end}`); return; }
+  if (o.dryRun) { emit('done', `確認だけしました（dry-run）。リリースできる状態です: ${plan}`); return; }
   if (!o.yes) {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     const a = (await rl.question(`\n${plan} を push してタグを付けます。よろしいですか？ [y/N] `)).trim().toLowerCase();
@@ -331,22 +340,50 @@ async function cmdRelease(o) {
   head('3. GitHub Actions とリリース');
   for (const key of keys) {
     const t = TARGETS[key];
-    console.log(`  ${C.b}${t.label}${C.end}`);
+    sub(t.label);
     if (await waitRun(t, ver[key])) await checkRelease(t, ver[key]);
   }
   head('4. 公開先');
   if (keys.includes('vscode')) { info('マーケットプレイスへの自動公開を少し待ちます…'); await sleep(20000); }
   const store = await checkStores(keys, ver.vscode || ver.obsidian);
   nextSteps(keys, ver.vscode || ver.obsidian, store);
-  console.log(failed ? `\n${C.ng}問題が ${failed} 件ありました${C.end}` : `\n${C.ok}リリースが終わりました: ${plan}${C.end}`);
-  process.exit(failed ? 1 : 0);
+  if (failed) emit('fail', `問題が ${failed} 件ありました`); else emit('done', `リリースが終わりました: ${plan}`);
 }
 
-const o = parseArgs(process.argv.slice(2));
-if (o.cmd === 'check') await cmdCheck(o);
-else if (o.cmd === 'bump') cmdBump(o);
-else if (o.cmd === 'release') await cmdRelease(o);
-else {
-  console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 10).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
-  process.exit(o.cmd ? 1 : 0);
+/**
+ * コマンドを1つ実行する（Web 画面からも使う）
+ * @param {{ cmd: string, rest?: string[], only?: string|null, dryRun?: boolean, yes?: boolean }} opts
+ * @param {(ev: { type: string, text: string }) => void} [onEvent] 結果の出来事を受け取る。なければターミナルに表示
+ * @returns {Promise<{ failed: number, stopped?: string }>}
+ */
+export async function runCommand(opts, onEvent) {
+  const o = { rest: [], only: null, dryRun: false, yes: false, ...opts };
+  if (o.only && !TARGETS[o.only]) throw new Error(`only には obsidian か vscode を指定してください（「${o.only}」）`);
+  failed = 0; sink = onEvent || null;
+  try {
+    if (o.cmd === 'check') await cmdCheck(o);
+    else if (o.cmd === 'bump') cmdBump(o);
+    else if (o.cmd === 'release') await cmdRelease(o);
+    else throw new Stop(`「${o.cmd}」というコマンドはありません（check / bump / release）`);
+    return { failed };
+  } catch (e) {
+    const msg = e instanceof Stop ? e.message : `思わぬ失敗: ${e && e.message}`;
+    emit('fail', msg);
+    return { failed: failed || 1, stopped: msg };
+  } finally { sink = null; }
+}
+
+// いまの各ファイルのバージョン（Web 画面の入力欄の初期値に使う）
+export function currentVersions() {
+  return { obsidian: versionsOf('obsidian')['manifest.json'], vscode: versionsOf('vscode')['package.json'] };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const o = parseArgs(process.argv.slice(2));
+  if (!o.cmd) {
+    console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 10).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+  } else {
+    const r = await runCommand(o);
+    process.exit(r.failed ? 1 : 0);
+  }
 }
