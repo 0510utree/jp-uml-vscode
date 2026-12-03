@@ -71,6 +71,10 @@ my-app/
 
 記法の詳しい説明は [記法ガイド（README.ja.md）](https://github.com/0510utree/jp-uml/blob/main/README.ja.md) を見てください。
 
+## AI に書いてもらう
+
+[AI_CHEATSHEET.md](AI_CHEATSHEET.md)（AI 向けチートシート）を ChatGPT・Claude などに渡すと、jp_uml の書き方で図を書いてもらえます。
+
 ## コマンド
 
 | コマンド | 内容 |
