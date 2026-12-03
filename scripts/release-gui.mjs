@@ -7,6 +7,9 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { runCommand, currentVersions } from './release.mjs';
 
 const PORT = Number(process.env.PORT) || 4317;
@@ -14,6 +17,9 @@ const HOST = '127.0.0.1';
 // ほかのサイトから操作されないための合言葉（起動のたびに変わる。開いた画面だけが知っている）
 const TOKEN = crypto.randomBytes(18).toString('base64url');
 let busy = null;
+// 開いている画面の URL を書いておく場所（2回目に起動したときは、新しく立ち上げずにこの画面を開く）
+const URL_FILE = path.join(os.tmpdir(), `jp-uml-release-gui-${PORT}.url`);
+const openBrowser = (url) => { if (!process.argv.includes('--no-open')) spawn('open', [url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); };
 
 const PAGE = String.raw`<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -188,12 +194,30 @@ const server = http.createServer(async (req, res) => {
   return send(res, 404, 'text/plain; charset=utf-8', 'ありません');
 });
 
-server.on('error', (e) => {
-  console.error(e.code === 'EADDRINUSE' ? `ポート ${PORT} は使われています。PORT=5000 npm run release:gui のように変えてください` : e.message);
+server.on('error', async (e) => {
+  if (e.code === 'EADDRINUSE') {
+    // もう起動しているなら、その画面を開くだけにする
+    try {
+      const url = fs.readFileSync(URL_FILE, 'utf8').trim();
+      const res = await fetch(new URL('/', url), { signal: AbortSignal.timeout(2000) });
+      if (res.ok && (await res.text()).includes('JP UML リリース')) {
+        console.log(`すでに起動しています。画面を開きます: ${url.replace(/t=.*/, 't=…')}`);
+        openBrowser(url);
+        process.exit(0);
+      }
+    } catch (_) { /* 別のものがポートを使っている */ }
+    console.error(`ポート ${PORT} はほかのものが使っています。PORT=5000 npm run release:gui のように変えてください`);
+  } else console.error(e.message);
   process.exit(1);
 });
+const cleanup = () => { try { if (fs.readFileSync(URL_FILE, 'utf8').includes(TOKEN)) fs.unlinkSync(URL_FILE); } catch (_) { /* もうない */ } };
+process.on('exit', cleanup);
+process.on('SIGINT', () => { console.log('\n止めました'); process.exit(0); });
+process.on('SIGTERM', () => process.exit(0));
+process.on('SIGHUP', () => process.exit(0));
 server.listen(PORT, HOST, () => {
   const url = `http://${HOST}:${PORT}/?t=${TOKEN}`;
-  console.log(`JP UML リリースの画面: ${url}\n（止めるときは Ctrl+C）`);
-  if (!process.argv.includes('--no-open')) spawn('open', [url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+  fs.writeFileSync(URL_FILE, url, { mode: 0o600 });
+  console.log(`JP UML リリースの画面: ${url}\n（止めるときは Ctrl+C か、このウィンドウを閉じる）`);
+  openBrowser(url);
 });
