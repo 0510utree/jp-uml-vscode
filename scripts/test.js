@@ -128,8 +128,8 @@ const { completionsAt } = require('../src/complete.js');
 assert.ok(completionsAt('', 0, '').some((c) => c.label === '状態遷移図'));
 assert.ok(completionsAt('フロー\n  A --> B\n  ', 2, '  B:::').every((c) => c.kind === 'color'));
 assert.deepStrictEqual(completionsAt('シーケンス\n U=利用者 A=受付\n U->>A: x\n  ', 3, '  ').filter((c) => c.kind === 'name').map((c) => c.label), ['U', 'A']);
-const conv = engine.convertMermaidBlocks('```mermaid\nsequenceDiagram\n  A-->B: x\n```\n```mermaid\npie\n```\n');
-assert.strictEqual(conv.converted, 1); assert.deepStrictEqual(conv.skipped, ['pie']);
+const conv = engine.convertMermaidBlocks('```mermaid\nsequenceDiagram\n  A-->B: x\n```\n```mermaid\njourney\n```\n');
+assert.strictEqual(conv.converted, 1); assert.deepStrictEqual(conv.skipped, ['journey']);
 assert.ok(conv.text.startsWith('```jp_uml\nsequenceDiagram\n  A-.-B: x\n```'));
 for (const t of engine.templates(Date.UTC(2026, 11, 3))) assert.deepStrictEqual(engine.render(t.src).warnings, [], t.id);
 

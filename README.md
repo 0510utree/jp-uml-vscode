@@ -9,9 +9,9 @@ Draw flowcharts, sequence diagrams, class diagrams and file trees in the VS Code
 
 ## できること
 
-- **8種類の図**：フローチャート、シーケンス図、クラス図、状態遷移図、ER図、ツリー図（ファイル構成図）、マインドマップ、ガントチャート
+- **10種類の図**：フローチャート、シーケンス図、クラス図、状態遷移図、ER図、ツリー図（ファイル構成図）、マインドマップ、ガントチャート、円グラフ、タイムライン
 - **Markdown プレビューにそのまま表示**：VS Code 標準のプレビュー（`Ctrl+Shift+V` / `Cmd+Shift+V`）で図になります。ほかの拡張機能は要りません
-- **SVG で保存・コピー**：エディタの ```` ```jp_uml ```` の上に出る「SVG で保存」「SVG をコピー」から。保存先はノートと同じフォルダで、名前は「ノート名-図1.svg」（front matter に `title` があれば「ノート名-タイトル.svg」）。Excel・Word・PowerPoint に貼っても色が崩れない形で書き出します
+- **SVG・PNG で保存、SVG をコピー**：エディタの ```` ```jp_uml ```` の上に出る「SVG で保存」「PNG で保存」「SVG をコピー」から（PNG は2倍の大きさ）。保存先はノートと同じフォルダで、名前は「ノート名-図1.svg」（front matter に `title` があれば「ノート名-タイトル.svg」）。Excel・Word・PowerPoint に貼っても色が崩れない形で書き出します
 - **ツリー図からフォルダ・ファイルを作成**：ツリー図の上に出る「フォルダ・ファイルを作成」で、ノートと同じフォルダ（または選んだフォルダ）の下に、図のとおりのフォルダと空のファイルを作ります。作る前に一覧で確認でき、すでにあるものは上書きしません
 - **フォルダからツリー図を作成**：エクスプローラーでフォルダを右クリック →「ツリー図としてコピー」。コマンド「フォルダからツリー図を挿入」なら、Markdown のカーソルの位置に入れます。読まない名前は設定 `jpUml.treeExclude` で変えられます
 - **入力補完**：```jp_uml ブロックの中で、図の種類・キーワード・色の名前・図の中の名前を候補に出します
@@ -80,6 +80,7 @@ my-app/
 | コマンド | 内容 |
 |---|---|
 | JP UML: 図を SVG で保存 | カーソルのある図（なければ選んだ図）を保存 |
+| JP UML: 図を PNG で保存 | カーソルのある図を、2倍の大きさの PNG で保存 |
 | JP UML: 図を SVG としてコピー | 同じく、SVG の文字としてクリップボードへ |
 | JP UML: このノートの図をすべて SVG で保存 | ノートの中の図をまとめて保存 |
 | JP UML: ツリー図からフォルダ・ファイルを作成 | ツリー図のとおりにフォルダと空のファイルを作る |
@@ -108,9 +109,9 @@ my-app/
 
 **JP UML Diagrams** renders ```` ```jp_uml ```` code blocks in the built-in Markdown preview. The syntax is based on Mermaid, with Japanese keywords, Japanese color names (`赤: A B`), automatic yes/no labels on decisions and right-angled lines.
 
-- Diagram types: flowchart, sequence diagram, class diagram, state diagram, ER diagram, file tree, mind map and Gantt chart (Mermaid keywords such as `stateDiagram`, `erDiagram`, `mindmap` and `gantt` work, as do Japanese ones).
+- Diagram types: flowchart, sequence diagram, class diagram, state diagram, ER diagram, file tree, mind map, Gantt chart, pie chart and timeline (Mermaid keywords such as `stateDiagram`, `erDiagram`, `mindmap` and `gantt` work, as do Japanese ones).
 - Completion inside ```` ```jp_uml ```` blocks, starter templates, and a command to convert ```` ```mermaid ```` blocks.
-- **Save as SVG / Copy SVG** links appear above each block in the editor. Saved files go next to the note and keep their colors in Excel, Word and PowerPoint.
+- **Save as SVG / Save as PNG / Copy SVG** links appear above each block in the editor. Saved files go next to the note and keep their colors in Excel, Word and PowerPoint.
 - **Create folders and files** above a file tree creates its folders and empty files next to the note (or in a folder you pick). Nothing is overwritten.
 - **Copy as tree diagram** on a folder in the Explorer (or the insert command) turns a folder into a file tree.
 - Syntax errors are shown in the preview, as squiggles in the editor, and in the Problems panel.

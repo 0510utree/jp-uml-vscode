@@ -72,6 +72,11 @@
         "category": "JP UML"
       },
       {
+        "command": "jpUml.savePng",
+        "title": "図を PNG で保存",
+        "category": "JP UML"
+      },
+      {
         "command": "jpUml.copySvg",
         "title": "図を SVG としてコピー",
         "category": "JP UML"
@@ -133,6 +138,10 @@
         {
           "command": "jpUml.convertMermaid",
           "when": "editorLangId == markdown"
+        },
+        {
+          "command": "jpUml.savePng",
+          "when": "editorLangId == markdown"
         }
       ],
       "explorer/context": [
@@ -149,7 +158,7 @@
         "jpUml.codeLens": {
           "type": "boolean",
           "default": true,
-          "description": "```jp_uml ブロックの上に「SVG で保存」「SVG をコピー」（ツリー図では「フォルダ・ファイルを作成」も）を表示する"
+          "description": "```jp_uml ブロックの上に「SVG で保存」「PNG で保存」「SVG をコピー」（ツリー図では「フォルダ・ファイルを作成」も）を表示する"
         },
         "jpUml.diagnostics": {
           "type": "boolean",

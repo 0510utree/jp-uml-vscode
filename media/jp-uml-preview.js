@@ -518,6 +518,8 @@ function parse(src) {
   if (TREE_WORDS.includes(word)) return Object.assign(parseTree(lines, h, fm, warnings), { view: fm.view });
   if (MIND_WORDS.includes(word)) return Object.assign(parseMindmap(lines, h, fm, warnings), { view: fm.view });
   if (GANTT_WORDS.includes(word)) return Object.assign(parseGantt(lines, h, fm, warnings), { view: fm.view });
+  if (PIE_WORDS.includes(word)) return Object.assign(parsePie(lines, h, fm, warnings, headParts[0].trim().slice(word.length)), { view: fm.view });
+  if (TIMELINE_WORDS.includes(word)) return Object.assign(parseTimeline(lines, h, fm, warnings, headParts[0].trim().slice(word.length)), { view: fm.view });
   if (STATE_WORDS.includes(word) || ER_WORDS.includes(word)) {
     const dir = dirWord ? ownKey(DIRS, dirWord.toLowerCase()) || ownKey(DIRS, dirWord) : 'TB';
     if (!dir) throw new JpUmlError(h + 1, `向き「${dirWord}」が読めません（縦 / 横、または TD / LR / BT / RL）`);
@@ -526,7 +528,7 @@ function parse(src) {
     return Object.assign(m, { view: fm.view });
   }
   if (SEQ_WORDS.includes(word)) { lines[h] = restOfHead; return Object.assign(parseSeq(lines, h, fm, warnings), { view: fm.view }); }
-  throw new JpUmlError(h + 1, `最初の行には図の種類（フロー / シーケンス / クラス図 / 状態遷移図 / ER図 / ツリー / マインドマップ / ガント、または flowchart / sequenceDiagram / classDiagram / stateDiagram / erDiagram / tree / mindmap / gantt）を書いてください（「${lines[h].trim()}」）`);
+  throw new JpUmlError(h + 1, `最初の行には図の種類（フロー / シーケンス / クラス図 / 状態遷移図 / ER図 / ツリー / マインドマップ / ガント / 円グラフ / タイムライン、または flowchart / sequenceDiagram / classDiagram / stateDiagram / erDiagram / tree / mindmap / gantt / pie / timeline）を書いてください（「${lines[h].trim()}」）`);
 }
 
 // { } で囲んだグループ（jp_uml の拡張）を subgraph … end に直す。行番号が変わらないよう、1行の中で書き換える
@@ -1101,17 +1103,21 @@ function parseGantt(lines, h, fm, warnings) {
   const model = { type: 'gantt', title: fm.title, sections: [], tasks: [], excludes: { weekends: false, days: new Set() }, classDefs: {}, classAssign: [], styles: [], warnings, today: true };
   let fmt = 'YYYY-MM-DD'; let section = null; let lastEnd = null; let lastYear = null;
   const byId = new Map();
+  // 年を省いた日付（12/1）は、前に出てきた日付と同じ年。前の日付より3か月以上前に戻るときは、年をまたいだとみなして翌年にする（12/20 の次の 1/5 は翌年）
+  let lastDate = null;
+  const remember = (t) => { lastDate = t; lastYear = new Date(t).getUTCFullYear(); return t; };
   const parseDate = (s, ln) => {
     s = s.trim();
     let m;
-    if ((m = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(s))) { lastYear = +m[1]; return Date.UTC(+m[1], +m[2] - 1, +m[3]); }
+    if ((m = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(s))) return remember(Date.UTC(+m[1], +m[2] - 1, +m[3]));
     if ((m = /^(\d{1,2})[-/月](\d{1,2})日?$/.exec(s))) {
-      const y = lastYear || new Date().getFullYear();
-      return Date.UTC(y, +m[1] - 1, +m[2]);
+      let y = lastYear || new Date().getFullYear();
+      let t = Date.UTC(y, +m[1] - 1, +m[2]);
+      if (lastDate != null && t < lastDate - 90 * DAY) { y++; t = Date.UTC(y, +m[1] - 1, +m[2]); }
+      return remember(t);
     }
     if (fmt !== 'YYYY-MM-DD' && (m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(s))) {
-      lastYear = +m[3];
-      return /^DD/.test(fmt) ? Date.UTC(+m[3], +m[2] - 1, +m[1]) : Date.UTC(+m[3], +m[1] - 1, +m[2]);
+      return remember(/^DD/.test(fmt) ? Date.UTC(+m[3], +m[2] - 1, +m[1]) : Date.UTC(+m[3], +m[1] - 1, +m[2]));
     }
     throw new JpUmlError(ln, `日付「${s}」が読めません（2026-12-01、2026/12/1、12/1 のように書きます）`);
   };
@@ -1285,6 +1291,158 @@ function renderGantt(model, measure, now = Date.now()) {
   grid.push(`<path class="jp-uml-gantt-axis" d="M${f1(L)},${HEAD - 6} H${f1(L + W)} M${f1(L)},${HEAD - 6} V${f1(H)}"/>`);
   const box = { x0: 0, y0: HEAD - 44, x1: Math.max(L + W, labelEnd), y1: H + (model.today ? 18 : 4) };
   return wrapSvg(bg.join('') + grid.join('') + ticks.join('') + out.join(''), box, model);
+}
+
+// ================================================================ 円グラフ（Mermaid の pie）・タイムライン（Mermaid の timeline）
+//
+//   円グラフ 売上の内訳           （pie title 売上の内訳 も可。showData で値も表示）
+//   "東京" : 42
+//   "大阪" : 28
+//   名古屋 : 12                  引用符はなくてもよい
+//   色: 行末の :::赤、または下に「赤: 東京」
+const PIE_WORDS = ['pie', '円グラフ', 'パイ', 'パイチャート'];
+const PIE_COLORS = ['blue', 'orange', 'green', 'purple', 'pink', 'teal', 'gold', 'red', 'sky', 'brown', 'lime', 'navy'];
+function parsePie(lines, h, fm, warnings, restOfHead) {
+  const model = { type: 'pie', title: fm.title, showData: false, slices: [], classDefs: {}, classAssign: [], styles: [], warnings };
+  let head = restOfHead.trim();
+  if (/^showData\b/.test(head)) { model.showData = true; head = head.replace(/^showData\s*/, ''); }
+  if (head) model.title = labelText(head.replace(/^title\s+/, ''));
+  for (let i = h + 1; i < lines.length; i++) {
+    const t = lines[i].trim(); const ln = i + 1;
+    if (!t) continue;
+    let m;
+    if ((m = /^(?:title|タイトル)\s*[:：]?\s+(.+)$/.exec(t))) { model.title = labelText(m[1]); continue; }
+    if (/^(showData|値を表示)$/.test(t)) { model.showData = true; continue; }
+    if (/^(classDef|class|style)\s/.test(t) && parseStyleLine(t, ln, model)) continue;
+    if ((m = /^([\p{L}\p{N}_-]+)\s*[:：]\s*([^"\d].*)$/u.exec(t)) && (presetOf(m[1]) || ownKey(model.classDefs, m[1])) && !/^[\d.\s]+$/.test(m[2])) {
+      for (const x of m[2].split(/[\s,、，]+/).filter(Boolean)) model.classAssign.push({ targets: [x.replace(/^"|"$/g, '')], cls: m[1], ln });
+      continue;
+    }
+    if ((m = /^("([^"]*)"|[^:：]+?)\s*[:：]\s*([\d.]+)\s*(?::::([\p{L}\p{N}_-]+))?$/u.exec(t))) {
+      const v = parseFloat(m[3]);
+      if (!(v >= 0)) throw new JpUmlError(ln, `値「${m[3]}」が読めません（0 以上の数で書きます）`);
+      model.slices.push({ label: labelText(m[2] != null ? m[2] : m[1]), value: v, classes: m[4] ? [m[4]] : [], ln });
+      continue;
+    }
+    throw new JpUmlError(ln, `「${t}」が読めません（"名前" : 数 の形で書きます）`);
+  }
+  if (!model.slices.length) throw new JpUmlError(h + 1, '項目が1つもありません（例: "東京" : 42）');
+  if (!model.slices.some((x) => x.value > 0)) throw new JpUmlError(h + 1, '値がすべて 0 です');
+  for (const a of model.classAssign) for (const tg of a.targets) {
+    const hit = model.slices.filter((x) => plainText(x.label) === tg);
+    if (hit.length) hit.forEach((x) => x.classes.unshift(a.cls)); else warnings.push(`${a.ln}行目: 「${tg}」が見つかりません`);
+  }
+  model.slices.forEach((x, k) => {
+    const st = resolveStyle(model, x.classes, null, x.ln, warnings);
+    const t = x.classes.length ? toneOf(x.classes[x.classes.length - 1]) : null;
+    x.color = st.fill && !/[0-9a-f]{8}$/i.test(st.fill) ? st.fill : t ? PALETTE[t.p] : st.stroke || PALETTE[PIE_COLORS[k % PIE_COLORS.length]];
+  });
+  return model;
+}
+
+function renderPie(model, measure) {
+  const R = 120; const cx = 0; const cy = 0;
+  const total = model.slices.reduce((a, x) => a + x.value, 0);
+  const out = []; const labels = [];
+  let a0 = -Math.PI / 2;
+  const fmt = (v) => (Math.round(v * 10) / 10).toString();
+  model.slices.forEach((x) => {
+    const frac = x.value / total; const a1 = a0 + frac * Math.PI * 2;
+    if (frac >= 0.9999) out.push(`<circle class="jp-uml-pie" cx="${cx}" cy="${cy}" r="${R}"${styleAttr({ fill: x.color })}/>`);
+    else if (frac > 0) {
+      const large = a1 - a0 > Math.PI ? 1 : 0;
+      out.push(`<path class="jp-uml-pie" d="M${cx},${cy} L${f1(cx + R * Math.cos(a0))},${f1(cy + R * Math.sin(a0))} A${R},${R} 0 ${large} 1 ${f1(cx + R * Math.cos(a1))},${f1(cy + R * Math.sin(a1))} Z"${styleAttr({ fill: x.color })}/>`);
+    }
+    // 割合（大きい扇形だけ中に書く）
+    const am = (a0 + a1) / 2;
+    if (frac >= 0.05) labels.push(`<text class="jp-uml-pie-pct" x="${f1(cx + R * 0.64 * Math.cos(am))}" y="${f1(cy + R * 0.64 * Math.sin(am) + 5)}" text-anchor="middle">${Math.round(frac * 100)}%</text>`);
+    a0 = a1;
+  });
+  // 凡例
+  const LX = R + 36; const LH2 = 26;
+  const top = -(model.slices.length * LH2) / 2;
+  let maxW = 0;
+  model.slices.forEach((x, k) => {
+    const y = top + k * LH2 + LH2 / 2;
+    const text = `${plainText(x.label)}${model.showData ? `  ${fmt(x.value)}` : ''}  (${fmt(x.value / total * 100)}%)`;
+    maxW = Math.max(maxW, measure(text));
+    labels.push(`<rect x="${LX}" y="${f1(y - 8)}" width="16" height="16" rx="3"${styleAttr({ fill: x.color })}/>`);
+    labels.push(textSvg([text], LX + 24, y, null, 'start'));
+  });
+  const box = { x0: -R - 4, y0: Math.min(-R - 4, top - 4), x1: LX + 24 + maxW, y1: Math.max(R + 4, -top + 4) };
+  return wrapSvg(out.join('') + labels.join(''), box, model);
+}
+
+//   タイムライン
+//   title 会社のあゆみ
+//   section 創業期              まとまり（色が変わる）
+//   2020 : 創業
+//   2021 : 1号店 : 2号店         「:」で区切って、同じ時期に複数の出来事
+//        : 通販を開始             行頭の「:」は前の時期の続き
+const TIMELINE_WORDS = ['timeline', 'タイムライン', '年表'];
+function parseTimeline(lines, h, fm, warnings, restOfHead) {
+  const model = { type: 'timeline', title: fm.title, periods: [], sections: [], warnings };
+  if (restOfHead.trim()) model.title = labelText(restOfHead.trim().replace(/^title\s+/, ''));
+  let section = null; let last = null;
+  for (let i = h + 1; i < lines.length; i++) {
+    const t = lines[i].trim(); const ln = i + 1;
+    if (!t) continue;
+    let m;
+    if ((m = /^(?:title|タイトル)\s*[:：]?\s+(.+)$/.exec(t))) { model.title = labelText(m[1]); continue; }
+    if ((m = /^(?:section|セクション|##)\s+(.+)$/.exec(t))) { section = { name: labelText(m[1]), index: model.sections.length }; model.sections.push(section); continue; }
+    const parts = t.split(/\s*[:：]\s*/);
+    if (/^[:：]/.test(t)) {
+      if (!last) throw new JpUmlError(ln, '行頭の「:」の前に、時期の行を書いてください（例: 2020 : 創業）');
+      last.events.push(...parts.slice(1).filter(Boolean).map(labelText));
+      continue;
+    }
+    last = { name: labelText(parts[0]), events: parts.slice(1).filter(Boolean).map(labelText), section, ln };
+    model.periods.push(last);
+  }
+  if (!model.periods.length) throw new JpUmlError(h + 1, '時期が1つもありません（例: 2020 : 創業）');
+  return model;
+}
+
+function renderTimeline(model, measure) {
+  const COLW = 150; const GAP = 16; const PH = 40; const EH = 8;
+  const n = model.periods.length;
+  const out = []; const lines = [];
+  const colorOf = (p, k) => PALETTE[PIE_COLORS[(p.section ? p.section.index : k) % PIE_COLORS.length]];
+  const SECH = model.sections.length ? 34 : 0;
+  const axisY = SECH + PH + 26;
+  let maxY = axisY;
+  // まとまりの帯
+  model.sections.forEach((s) => {
+    const idx = model.periods.map((p, k) => (p.section === s ? k : -1)).filter((k) => k >= 0);
+    if (!idx.length) return;
+    const x0 = idx[0] * (COLW + GAP); const x1 = idx[idx.length - 1] * (COLW + GAP) + COLW;
+    const c = colorOf(idx.map((k) => model.periods[k])[0], 0);
+    out.push(`<rect x="${f1(x0)}" y="0" width="${f1(x1 - x0)}" height="${SECH - 8}" rx="6"${styleAttr({ fill: c, 'fill-opacity': 0.16, stroke: c })}/>`);
+    out.push(textSvg([plainText(s.name)], (x0 + x1) / 2, (SECH - 8) / 2, { text: c, bold: true }));
+  });
+  model.periods.forEach((p, k) => {
+    const x = k * (COLW + GAP); const c = colorOf(p, k);
+    const tb = textBlock(p.name, COLW - 16, measure);
+    out.push(`<rect class="jp-uml-tl-period" x="${f1(x)}" y="${SECH}" width="${COLW}" height="${PH}" rx="8"${styleAttr({ fill: c, stroke: c })}/>`);
+    out.push(textSvg(tb.lines, x + COLW / 2, SECH + PH / 2, { text: '#ffffff', bold: true }));
+    lines.push(`<path class="jp-uml-tl-stem" d="M${f1(x + COLW / 2)},${SECH + PH} V${axisY}"${styleAttr({ stroke: c })}/>`);
+    out.push(`<circle cx="${f1(x + COLW / 2)}" cy="${axisY}" r="6"${styleAttr({ fill: '#ffffff', stroke: c, 'stroke-width': 3 })}/>`);
+    let y = axisY + 18; let prev = axisY + 6;
+    for (const ev of p.events) {
+      const eb = textBlock(ev, COLW - 20, measure);
+      const hh = eb.h + EH * 2;
+      // 軸（または上の出来事）から、この出来事までを点線でつなぐ
+      lines.push(`<path class="jp-uml-tl-stem" d="M${f1(x + COLW / 2)},${f1(prev)} V${f1(y)}"${styleAttr({ stroke: c, 'stroke-dasharray': '3 3' })}/>`);
+      out.push(`<rect class="jp-uml-tl-event" x="${f1(x)}" y="${f1(y)}" width="${COLW}" height="${f1(hh)}" rx="6"${styleAttr({ fill: `${c}1f`, stroke: c })}/>`);
+      out.push(textSvg(eb.lines, x + COLW / 2, y + hh / 2));
+      prev = y + hh;
+      y += hh + 10;
+    }
+    maxY = Math.max(maxY, y);
+  });
+  const W = n * (COLW + GAP) - GAP;
+  lines.unshift(`<path class="jp-uml-tl-axis" d="M-12,${axisY} H${f1(W + 12)}"/>`);
+  return wrapSvg(lines.join('') + out.join(''), { x0: -14, y0: 0, x1: W + 14, y1: maxY }, model);
 }
 
 // ================================================================ 解析: ツリー図（ファイル構成図）
@@ -1462,6 +1620,8 @@ function templates(now = Date.now()) {
     { id: 'er', label: 'ER図', src: 'ER図\n  顧客 ||--o{ 注文 : する\n  注文 ||--|{ 明細 : 含む\n  顧客 {\n    int ID PK\n    string 名前\n  }\n  注文 {\n    int ID PK\n    int 顧客ID FK\n    date 日付\n  }' },
     { id: 'tree', label: 'ツリー図（ファイル構成）', src: 'ツリー\nmy-app/\n  src/          # ソースコード\n    main.ts     ← 入口\n  package.json\n  README.md' },
     { id: 'mindmap', label: 'マインドマップ', src: 'マインドマップ\n  テーマ\n    アイデア1\n      詳しく\n    アイデア2\n    アイデア3' },
+    { id: 'pie', label: '円グラフ', src: '円グラフ 内訳\n  "A" : 45\n  "B" : 30\n  "C" : 25' },
+    { id: 'timeline', label: 'タイムライン', src: 'タイムライン\n  title あゆみ\n  2024 : 始める\n  2025 : 広げる : 続ける\n  2026 : まとめる' },
     { id: 'gantt', label: 'ガントチャート', src: `ガント\n  title 日程\n  excludes weekends\n  section 準備\n  調査 :done, a1, ${ymd}, 3d\n  計画 :active, a2, after a1, 2d\n  section 作業\n  作業 :b1, after a2, 5d\n  確認 :milestone, after b1, 0d` },
   ];
 }
@@ -1471,7 +1631,7 @@ function templates(now = Date.now()) {
 // @returns {{ src: string, kind: string|null, supported: boolean, changed: number }}
 const MERMAID_KINDS = [
   [/^(flowchart|graph)\b/, 'flow'], [/^sequenceDiagram\b/, 'seq'], [/^classDiagram(-v2)?\b/, 'class'], [/^stateDiagram(-v2)?\b/, 'state'],
-  [/^erDiagram\b/, 'er'], [/^mindmap\b/, 'mindmap'], [/^gantt\b/, 'gantt'],
+  [/^erDiagram\b/, 'er'], [/^mindmap\b/, 'mindmap'], [/^gantt\b/, 'gantt'], [/^pie\b/, 'pie'], [/^timeline\b/, 'timeline'],
 ];
 function fromMermaid(src) {
   const lines = String(src).split(/\r\n?|\n/);
@@ -1523,6 +1683,80 @@ function convertMermaidBlocks(markdown) {
     i = j;
   }
   return { text: lines.join('\n'), converted, skipped };
+}
+
+// ================================================================ 入力補完（Obsidian 版・VS Code 版で共通）
+
+const COMPLETE_HEADS = [
+  ['フロー', 'フローチャート（縦。横向きは「フロー 横」）'], ['シーケンス', 'シーケンス図'], ['クラス図', 'クラス図'], ['状態遷移図', '状態遷移図'],
+  ['ER図', 'ER図'], ['ツリー', 'ツリー図（ファイル構成）'], ['マインドマップ', 'マインドマップ'], ['ガント', 'ガントチャート'],
+  ['円グラフ', '円グラフ'], ['タイムライン', 'タイムライン'],
+  ['flowchart TD', 'フローチャート'], ['sequenceDiagram', 'シーケンス図'], ['classDiagram', 'クラス図'], ['stateDiagram-v2', '状態遷移図'],
+  ['erDiagram', 'ER図'], ['tree', 'ツリー図'], ['mindmap', 'マインドマップ'], ['gantt', 'ガントチャート'], ['pie', '円グラフ'], ['timeline', 'タイムライン'],
+];
+const COMPLETE_COLORS = ['赤', '橙', '黄', '緑', '青緑', '青', '紫', 'ピンク', '灰', '水色', '黄緑', '紺', '茶', '金', '黒', '白',
+  '濃い赤', '濃い青', '濃い緑', '薄い赤', '薄い青', '薄い緑', '薄い黄'];
+const COMPLETE_KEYWORDS = {
+  flow: ['subgraph', 'end', 'direction LR', 'direction TB', 'classDef', 'class', 'style', 'linkStyle', 'click', 'same'],
+  seq: ['participant', 'actor', 'create participant', 'destroy', 'alt', 'else', 'opt', 'loop', 'par', 'and', 'critical', 'break', 'rect', 'end', 'Note over', 'Note right of', 'Note left of', 'activate', 'deactivate', 'autonumber', 'box'],
+  class: ['class', 'namespace', 'note for', 'direction LR', 'classDef', 'style', 'link'],
+  state: ['state', '[*]', 'note right of', 'note left of', 'end note', 'direction LR', 'classDef', 'class', 'style'],
+  er: ['direction LR', 'classDef', 'style'],
+  tree: ['フォルダ:', 'ファイル:', '線:', '説明:'],
+  mindmap: ['::icon(fa fa-'],
+  gantt: ['title', 'dateFormat YYYY-MM-DD', 'excludes weekends', 'section', 'todayMarker off'],
+  pie: ['title', 'showData'],
+  timeline: ['title', 'section'],
+};
+function diagramKind(src) {
+  const head = String(src).split('\n').map((l) => l.trim()).find((l) => l && l !== '---' && !/^%%/.test(l)) || '';
+  const w = head.split(/[\s;]+/)[0];
+  if (FLOW_WORDS.includes(w)) return 'flow';
+  if (SEQ_WORDS.includes(w)) return 'seq';
+  if (CLASS_WORDS.includes(w)) return 'class';
+  if (STATE_WORDS.includes(w)) return 'state';
+  if (ER_WORDS.includes(w)) return 'er';
+  if (TREE_WORDS.includes(w)) return 'tree';
+  if (MIND_WORDS.includes(w)) return 'mindmap';
+  if (GANTT_WORDS.includes(w)) return 'gantt';
+  if (PIE_WORDS.includes(w)) return 'pie';
+  if (TIMELINE_WORDS.includes(w)) return 'timeline';
+  return null;
+}
+// 図の中に出てくる名前（ノード・参加者・状態・作業の ID）
+function namesIn(src) {
+  const out = new Set();
+  try {
+    const m = parse(src);
+    if (m.nodes instanceof Map) for (const id of m.nodes.keys()) { if (!/^__/.test(id)) out.add(id); }
+    if (m.parts instanceof Map) for (const id of m.parts.keys()) out.add(id);
+    if (Array.isArray(m.tasks)) for (const t of m.tasks) if (t.id) out.add(t.id);
+    return [...out];
+  } catch (_) { /* 書いている途中で読めないときは、それらしい言葉を拾う */ }
+  const re = /(?:^|[\s>|-])([\p{L}_][\p{L}\p{N}_・]*)(?=\s*(?:[-=.<>o|x]{2,}|[[({:]|$))/gmu;
+  const body = String(src).split('\n').slice(1).join('\n');
+  let m;
+  while ((m = re.exec(body))) if (!/^(subgraph|end|participant|actor|class|state|note|section|title)$/.test(m[1])) out.add(m[1]);
+  return [...out];
+}
+/**
+ * ```jp_uml ブロックの中での補完の候補
+ * @param {string} src ブロックの中身（全部）  @param {number} line ブロックの中の行（0 から）  @param {string} before カーソルより前の、その行の文字
+ * @returns {{ label: string, kind: 'head'|'keyword'|'color'|'name', detail?: string }[]}
+ */
+function completionsAt(src, line, before) {
+  const lines = String(src).split('\n');
+  const first = lines.findIndex((l) => l.trim() && l.trim() !== '---' && !/^%%/.test(l.trim()));
+  if (first < 0 || line <= first) return COMPLETE_HEADS.map(([label, detail]) => ({ label, kind: 'head', detail }));
+  if (/:::[\p{L}\p{N}_-]*$/u.test(before)) return COMPLETE_COLORS.map((label) => ({ label, kind: 'color', detail: '色' }));
+  const kind = diagramKind(src);
+  const out = [];
+  if (/^\s*[\p{L}\p{N}_[\]*.:-]*$/u.test(before)) {
+    for (const k of COMPLETE_KEYWORDS[kind] || []) out.push({ label: k, kind: 'keyword', detail: 'キーワード' });
+    for (const c of COMPLETE_COLORS.slice(0, 16)) out.push({ label: `${c}:`, kind: 'color', detail: '色ごとにまとめて書く（赤: A B）' });
+  }
+  if (!['tree', 'mindmap', 'pie', 'timeline'].includes(kind)) for (const n of namesIn(lines.filter((_, i) => i !== line).join('\n'))) out.push({ label: n, kind: 'name', detail: '図の中の名前' });
+  return out;
 }
 
 // 見た目の設定（テーマ・手書き風・文字の大きさ・余白・読み上げ用の説明）
@@ -1964,8 +2198,13 @@ function parseSeq(lines, h, fm, warnings) {
       p.kind = kw === 'actor' ? 'actor' : 'box';
       if (m[2]) { const tm = /"?type"?\s*:\s*"?(\w+)"?/.exec(m[2]); if (tm) p.kind = tm[1] === 'database' ? 'cylinder' : tm[1] === 'actor' ? 'actor' : 'box'; }
       if (m[3]) p.label = labelText(m[3]);
+      // create participant X: 次に X へ届くメッセージの高さで、参加者の箱を描く（途中から現れる）
+      if (word === 'create') model.events.push({ type: 'create', who: p.id, line: ln });
     } else if (word === 'destroy') {
-      warnings.push(`${ln}行目: destroy にはまだ対応していません（無視しました）`);
+      // destroy X: 次に X が関わるメッセージのところで、縦線を終わらせて × を付ける
+      if (!rest) throw new JpUmlError(ln, 'destroy は「destroy 参加者」の形で書きます');
+      const id = labelText(rest); touch(id, ln);
+      model.events.push({ type: 'destroy', who: id, line: ln });
     } else if (word === 'box') {
       if (curBox) throw new JpUmlError(ln, 'box の中に box は書けません');
       m = /^(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8}|\S+)?\s*(.*)$/.exec(rest);
@@ -2019,7 +2258,7 @@ function parseSeq(lines, h, fm, warnings) {
     } else if ((m = HEAD_COLOR_LINE.exec(t))) {
       // 「赤: #」: 見出しが # のメモを赤に（# の数ごとに指定できる）
       const lv = m[2].length; (model.headClasses[lv] = model.headClasses[lv] || []).push(m[1]);
-    } else if ((/^(classDef|class|style)\b/.test(word) || COLOR_LINE.test(t)) && parseStyleLine(t, ln, model)) {
+    } else if ((/^(classDef|class|style)\b/.test(word) || COLOR_LINE.test(t) && !/^[\p{L}\p{N}_]+-{1,2}[x)>o]/u.test(t)) && parseStyleLine(t, ln, model)) {
       // 拡張: シーケンス図でも classDef / class / style で色を付けられる
     } else {
       const msg = parseMessage(t, ln);
@@ -3591,7 +3830,7 @@ function renderSeq(model, measure) {
       return { ...e, tb: e.text ? textBlock(`[${e.text}]`, wrap, measure) : null, st };
     }
     if (e.type === 'else') return { ...e, tb: e.text ? textBlock(`[${e.text}]`, wrap, measure) : null };
-    if (e.type === 'activate' || e.type === 'deactivate') return { ...e, p: col.get(e.who) };
+    if (e.type === 'activate' || e.type === 'deactivate' || e.type === 'create' || e.type === 'destroy') return { ...e, p: col.get(e.who) };
     return { ...e };
   });
 
@@ -3643,6 +3882,13 @@ function renderSeq(model, measure) {
   };
 
   let y = top0 + headH + 18;
+  // 途中から現れる参加者（create）と、途中で消える参加者（destroy）
+  const created = new Map(); const destroyed = new Map(); const pendC = new Set(); const pendD = new Set();
+  const crossAt = (p, yy) => {
+    const c = (P[p].style && P[p].style.stroke) || null; const r = 7;
+    front.push(`<path class="jp-uml-head-line jp-uml-destroy" d="M${f1(X[p] - r)},${f1(yy - r)} L${f1(X[p] + r)},${f1(yy + r)} M${f1(X[p] + r)},${f1(yy - r)} L${f1(X[p] - r)},${f1(yy + r)}"${styleAttr({ stroke: c, 'stroke-width': 2 })}/>`);
+  };
+  const finish = (p, yy) => { destroyed.set(p, yy); pendD.delete(p); while (act[p].length) deactivate(p, yy, 0); crossAt(p, yy); };
   const stack = []; // 開いているブロック
   const addExtent = (l, r) => { for (const b of stack) { b.l = Math.min(b.l, l); b.r = Math.max(b.r, r); } };
   const blocks = [];
@@ -3658,21 +3904,25 @@ function renderSeq(model, measure) {
         parts.push(`<path class="jp-uml-edge" d="M${f1(xa)},${f1(ay)} H${f1(xa + 36)} V${f1(ay + loopH)} H${f1(end.x + hd.trim)}"${edgeLineStyle(e, st)}/>${hd.svg}`);
         if (e.tb.lines.length) front.push(hiliteSvg(xa + 40, ay + loopH / 2 - e.tb.h / 2 - 1, e.tb.w + 8, e.tb.h + 2, st) + textSvg(e.tb.lines, xa + 44, ay + loopH / 2, st.text ? { text: st.text } : null, 'start'));
         if (e.act === '-') deactivate(e.a, ay + loopH, e.lineNo);
+        if (pendD.has(e.a)) finish(e.a, ay + loopH);
         addExtent(X[e.a], xa + 44 + e.tb.w); grow(X[e.a], xa + 44 + e.tb.w);
         y = ay + loopH + 16;
       } else {
         const dir = X[e.b] > X[e.a] ? 1 : -1;
-        const ay = y + (e.tb.h ? e.tb.h + 4 : 6);
+        const making = pendC.has(e.b);
+        const ay = y + Math.max(e.tb.h ? e.tb.h + 4 : 6, making ? headH / 2 + 4 : 0);
+        if (making) { created.set(e.b, ay - headH / 2); pendC.delete(e.b); }
         const xa = edgeX(e.a, dir);
         if (e.act === '+') activate(e.b, ay);
-        const xb = edgeX(e.b, -dir);
+        const xb = making ? X[e.b] - dir * P[e.b].w / 2 : edgeX(e.b, -dir);
         const hEnd = headSvg(e.head, { x: xb, y: ay }, { x: dir, y: 0 }, st.stroke, thick);
         const hStart = headSvg(e.tail, { x: xa, y: ay }, { x: -dir, y: 0 }, st.stroke, thick);
         parts.push(`<line class="jp-uml-edge" x1="${f1(xa + dir * hStart.trim)}" y1="${f1(ay)}" x2="${f1(xb - dir * hEnd.trim)}" y2="${f1(ay)}"${edgeLineStyle(e, st)}/>${hEnd.svg}${hStart.svg}`);
         if (e.tb.lines.length) front.push(hiliteSvg((xa + xb) / 2 - e.tb.w / 2 - 4, y - 1, e.tb.w + 8, e.tb.h + 2, st) + textSvg(e.tb.lines, (xa + xb) / 2, y + e.tb.h / 2, st.text ? { text: st.text } : null));
         if (e.act === '-') deactivate(e.a, ay, e.lineNo);
+        for (const q of [e.b, e.a]) if (pendD.has(q)) finish(q, ay);
         addExtent(Math.min(X[e.a], X[e.b]), Math.max(X[e.a], X[e.b]));
-        y = ay + 16;
+        y = ay + (making ? headH / 2 + 12 : 16);
       }
     } else if (e.type === 'note') {
       const st = e.st; const h = e.tb.h + 12; const top = y + 2;
@@ -3693,6 +3943,10 @@ function renderSeq(model, measure) {
         })() : textSvg(e.tb.lines, x0 + w / 2, top + h / 2, st)));
       addExtent(x0, x0 + w); grow(x0, x0 + w);
       y = top + h + 12;
+    } else if (e.type === 'create') {
+      pendC.add(e.p);
+    } else if (e.type === 'destroy') {
+      pendD.add(e.p);
     } else if (e.type === 'activate') {
       activate(e.p, y);
     } else if (e.type === 'deactivate') {
@@ -3721,6 +3975,8 @@ function renderSeq(model, measure) {
       y += 10;
     }
   }
+  for (const p of [...pendD]) { finish(p, y); y += 10; }
+  for (const p of [...pendC]) created.set(p, y);
   const bottom = y + 6;
   for (let p = 0; p < P.length; p++) while (act[p].length) deactivate(p, bottom - 4, 0);
 
@@ -3763,7 +4019,7 @@ function renderSeq(model, measure) {
     // 「赤: 縦線」などで全部の縦線の色を決めたときは、それを使う
     const L = model.life;
     const lc = (L && (L.stroke || L.fill)) || (p.style && p.style.stroke);
-    heads.push(`<line class="jp-uml-life" x1="${f1(X[j])}" y1="${f1(top0 + headH)}" x2="${f1(X[j])}" y2="${f1(bottom)}"${styleAttr({ stroke: lc, opacity: L && L.opacity != null ? L.opacity : lc ? 0.9 : null, 'stroke-width': (L && L.width) || (lc ? 1.4 : null), 'stroke-dasharray': L ? dashOf(L, null) : null })}/>`);
+    heads.push(`<line class="jp-uml-life" x1="${f1(X[j])}" y1="${f1((created.has(j) ? created.get(j) : top0) + headH)}" x2="${f1(X[j])}" y2="${f1(destroyed.has(j) ? destroyed.get(j) : bottom)}"${styleAttr({ stroke: lc, opacity: L && L.opacity != null ? L.opacity : lc ? 0.9 : null, 'stroke-width': (L && L.width) || (lc ? 1.4 : null), 'stroke-dasharray': L ? dashOf(L, null) : null })}/>`);
     grow(X[j] - p.w / 2, X[j] + p.w / 2);
   });
   const barSvg = bars.sort((a, b) => a.depth - b.depth).map((b) => {
@@ -3771,7 +4027,10 @@ function renderSeq(model, measure) {
     return `<rect class="jp-uml-act" x="${f1(X[b.p] + b.depth * 5 - 5)}" y="${f1(b.y0)}" width="10" height="${f1(Math.max(4, b.y1 - b.y0))}"${styleAttr({ fill: st.fill, stroke: st.stroke })}/>`;
   });
   const people = [];
-  P.forEach((p, j) => { for (const t of [top0, bottom]) people.push(participantSvg(p, X[j], t, headH)); });
+  P.forEach((p, j) => {
+    people.push(participantSvg(p, X[j], created.has(j) ? created.get(j) : top0, headH));
+    if (!destroyed.has(j)) people.push(participantSvg(p, X[j], bottom, headH));
+  });
   box.y1 = bottom + headH + (model.boxes.length ? 8 : 0);
   return wrapSvg(back.join('') + heads.join('') + parts.join('') + barSvg.join('') + blockText.join('') + front.join('') + people.join(''), box, model);
 }
@@ -3892,6 +4151,12 @@ const SVG_STYLE = `
 .jp-uml-svg .jp-uml-gantt-in-active,.jp-uml-svg .jp-uml-gantt-in-done{fill:#1f2328}
 .jp-uml-svg .jp-uml-gantt-today{stroke:#e5484d;stroke-width:1.5;stroke-dasharray:4 3}
 .jp-uml-svg .jp-uml-gantt-today-t{font-size:11px;fill:#e5484d}
+.jp-uml-svg .jp-uml-pie{stroke:var(--jp-uml-bg,#fff);stroke-width:2}
+.jp-uml-svg .jp-uml-pie-pct{fill:#fff;font-size:13px;font-weight:bold}
+.jp-uml-svg .jp-uml-tl-axis{fill:none;stroke:var(--jp-uml-edge,#6b7280);stroke-width:2}
+.jp-uml-svg .jp-uml-tl-stem{fill:none;stroke-width:1.5}
+.jp-uml-svg .jp-uml-tl-event{stroke-width:1.2}
+.jp-uml-svg .jp-uml-tl-period{stroke-width:1}
 .jp-uml-svg .jp-uml-tree-line{fill:none;stroke:var(--jp-uml-edge,#6b7280);stroke-width:1.2}
 .jp-uml-svg .jp-uml-tree-leader{fill:none;stroke:var(--jp-uml-edge,#6b7280);stroke-width:1;stroke-dasharray:1 3;opacity:.45}
 .jp-uml-svg .jp-uml-tree-folder{fill:var(--jp-uml-folder-fill,#f5c84c);stroke:var(--jp-uml-folder-stroke,#c99400);stroke-width:1.1;stroke-linejoin:round}
@@ -3935,13 +4200,13 @@ function render(src, options = {}) {
   const measure = options.measure || estimateWidth;
   CTX.measure = measure; CTX.icon = options.icon || null; CTX.missing = new Set();
   const model = parse(src);
-  const svg = model.type === 'flow' ? renderFlow(model, measure) : model.type === 'tree' ? renderTree(model, measure) : model.type === 'mindmap' ? renderMindmap(model, measure) : model.type === 'gantt' ? renderGantt(model, measure, options.now) : renderSeq(model, measure);
+  const svg = model.type === 'flow' ? renderFlow(model, measure) : model.type === 'tree' ? renderTree(model, measure) : model.type === 'mindmap' ? renderMindmap(model, measure) : model.type === 'gantt' ? renderGantt(model, measure, options.now) : model.type === 'pie' ? renderPie(model, measure) : model.type === 'timeline' ? renderTimeline(model, measure) : renderSeq(model, measure);
   const warnings = [...model.warnings];
   if (CTX.missing.size) warnings.push(`アイコン ${[...CTX.missing].join('、')} が見つかりません${CTX.icon ? '' : '（アイコンは Obsidian の中でだけ表示します）'}`);
   return { svg, warnings: [...new Set(warnings)] };
 }
 
-const engine = { render, parse, treePaths, treeSource, templates, fromMermaid, convertMermaidBlocks, JpUmlError, VERSION };
+const engine = { render, parse, treePaths, treeSource, templates, fromMermaid, convertMermaidBlocks, completionsAt, diagramKind, JpUmlError, VERSION };
 
 // ================================================================ Obsidian プラグイン
 
@@ -4091,6 +4356,52 @@ if (obsidian) {
     onClose() { this.contentEl.empty(); }
   }
 
+  // 入力補完: ```jp_uml ブロックの中で、図の種類・キーワード・色の名前・図の中の名前を候補に出す
+  class JpUmlSuggest extends obsidian.EditorSuggest {
+    blockAt(editor, lineNo) {
+      let start = -1;
+      for (let i = lineNo - 1; i >= 0; i--) {
+        const l = editor.getLine(i);
+        if (/^\s{0,3}(`{3,}|~{3,})/.test(l)) { if (/^\s{0,3}(`{3,}|~{3,})\s*jp_uml\s*$/.test(l)) start = i; break; }
+      }
+      if (start < 0) return null;
+      const out = [];
+      for (let i = start + 1; i < editor.lineCount(); i++) { const l = editor.getLine(i); if (i !== lineNo && /^\s{0,3}(`{3,}|~{3,})\s*$/.test(l)) break; out.push(l); }
+      return { start, lines: out };
+    }
+    onTrigger(cursor, editor) {
+      const before = editor.getLine(cursor.line).slice(0, cursor.ch);
+      const q = /([\p{L}\p{N}_・[\]*.-]*)$/u.exec(before)[1];
+      // 1文字以上打ったとき、または ::: のすぐ後ろ（色の名前）だけ出す
+      if (!q && !/:::$/.test(before)) return null;
+      const b = this.blockAt(editor, cursor.line);
+      if (!b) return null;
+      this.block = b;
+      return { start: { line: cursor.line, ch: cursor.ch - q.length }, end: cursor, query: q };
+    }
+    getSuggestions(ctx) {
+      const b = this.block; const lineInBlock = ctx.start.line - b.start - 1;
+      const before = ctx.editor.getLine(ctx.start.line).slice(0, ctx.end.ch);
+      const q = ctx.query.toLowerCase();
+      const seen = new Set();
+      return completionsAt(b.lines.join('\n'), lineInBlock, before)
+        .filter((c) => (!q || c.label.toLowerCase().startsWith(q) || c.label.toLowerCase().includes(q)) && c.label.toLowerCase() !== q && !seen.has(c.label) && seen.add(c.label))
+        .sort((a, c) => (c.label.toLowerCase().startsWith(q) ? 1 : 0) - (a.label.toLowerCase().startsWith(q) ? 1 : 0))
+        .slice(0, 30);
+    }
+    renderSuggestion(c, el) {
+      el.addClass('jp-uml-suggest');
+      el.createSpan({ text: c.label });
+      if (c.detail) el.createSpan({ cls: 'jp-uml-suggest-detail', text: `  ${c.detail}` });
+    }
+    selectSuggestion(c) {
+      const ctx = this.context; if (!ctx) return;
+      ctx.editor.replaceRange(c.label, ctx.start, ctx.end);
+      ctx.editor.setCursor({ line: ctx.start.line, ch: ctx.start.ch + c.label.length });
+      this.close();
+    }
+  }
+
   // テンプレートを選ぶ画面
   class TemplatePick extends obsidian.FuzzySuggestModal {
     constructor(app, onPick) { super(app); this.onPick = onPick; this.setPlaceholder('どの図のテンプレートを入れますか？'); }
@@ -4110,6 +4421,40 @@ if (obsidian) {
   class JpUmlPlugin extends obsidian.Plugin {
     // ノートと同じフォルダに「ノート名-図N.svg」（タイトルがあれば「ノート名-タイトル.svg」）で保存。同じ名前があれば上書き
     async saveSvg(node, src, el, mdCtx) {
+      const path = this.outPath(src, el, mdCtx, 'svg');
+      const data = standaloneSvg(node);
+      const existing = this.app.vault.getAbstractFileByPath(path);
+      if (existing instanceof obsidian.TFile) await this.app.vault.modify(existing, data);
+      else await this.app.vault.create(path, data);
+      return path;
+    }
+
+    // PNG（2倍の大きさ）で保存。色を書き出した SVG を画像として読み、canvas に描いて PNG にする
+    async savePng(node, src, el, mdCtx) {
+      const path = this.outPath(src, el, mdCtx, 'png');
+      const svg = standaloneSvg(node);
+      const w = parseFloat(node.getAttribute('width')) || node.getBoundingClientRect().width;
+      const h = parseFloat(node.getAttribute('height')) || node.getBoundingClientRect().height;
+      const scale = 2;
+      const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+      try {
+        const img = new Image();
+        await new Promise((ok, ng) => { img.onload = ok; img.onerror = () => ng(new Error('画像にできませんでした')); img.src = url; });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.ceil(w * scale); canvas.height = Math.ceil(h * scale);
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/png'));
+        if (!blob) throw new Error('PNG を作れませんでした');
+        const data = await blob.arrayBuffer();
+        const existing = this.app.vault.getAbstractFileByPath(path);
+        if (existing instanceof obsidian.TFile) await this.app.vault.modifyBinary(existing, data);
+        else await this.app.vault.createBinary(path, data);
+        return path;
+      } finally { URL.revokeObjectURL(url); }
+    }
+
+    // 保存するファイルの場所: ノートと同じフォルダの「ノート名-図N.拡張子」（タイトルがあれば「ノート名-タイトル.拡張子」）
+    outPath(src, el, mdCtx, ext) {
       const sourcePath = (mdCtx && mdCtx.sourcePath) || '';
       const file = this.app.vault.getAbstractFileByPath(sourcePath);
       const folder = file && file.parent ? file.parent.path : sourcePath.split('/').slice(0, -1).join('/');
@@ -4123,13 +4468,8 @@ if (obsidian) {
         if (info && info.text) n = info.text.split('\n').slice(0, info.lineStart).filter((l) => /^\s*(```|~~~)\s*jp_uml\b/.test(l)).length + 1;
         label = `図${n}`;
       }
-      const name = `${safeName(base) || '図'}-${label}.svg`;
-      const path = obsidian.normalizePath(folder && folder !== '/' ? `${folder}/${name}` : name);
-      const data = standaloneSvg(node);
-      const existing = this.app.vault.getAbstractFileByPath(path);
-      if (existing instanceof obsidian.TFile) await this.app.vault.modify(existing, data);
-      else await this.app.vault.create(path, data);
-      return path;
+      const name = `${safeName(base) || '図'}-${label}.${ext}`;
+      return obsidian.normalizePath(folder && folder !== '/' ? `${folder}/${name}` : name);
     }
 
     // ツリー図を、ノートと同じフォルダの下に、実際のフォルダ・ファイルとして作る（すでにあるものは触らない）
@@ -4211,6 +4551,7 @@ if (obsidian) {
     }
 
     onload() {
+      this.registerEditorSuggest(new JpUmlSuggest(this.app));
       // ファイル一覧でフォルダを右クリック →「ツリー図としてコピー」
       this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
         if (!(file instanceof obsidian.TFolder)) return;
@@ -4288,6 +4629,16 @@ if (obsidian) {
             } catch (e) {
               console.error(e);
               new obsidian.Notice(`SVG を保存できませんでした（${e && e.message}）`);
+            }
+          });
+          const pngBtn = tools.createEl('button', { cls: 'jp-uml-save-png', text: 'PNGで保存' });
+          pngBtn.addEventListener('click', async () => {
+            try {
+              const path = await this.savePng(node, src, el, mdCtx);
+              new obsidian.Notice(`PNG を保存しました: ${path}`);
+            } catch (e) {
+              console.error(e);
+              new obsidian.Notice(`PNG を保存できませんでした（${e && e.message}）`);
             }
           });
           const btn = tools.createEl('button', { cls: 'jp-uml-copy', text: 'SVGをコピー' });

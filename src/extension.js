@@ -119,6 +119,60 @@ async function cmdCopy(uri, index) {
   } catch (e) { vscode.window.showErrorMessage(`SVG をコピーできませんでした: ${errorText(e)}`); }
 }
 
+// ---------------------------------------------------------------- PNG で保存
+// 拡張機能の本体には画面がないので、見えない小さなパネル（Webview）の中で、SVG を canvas に描いて PNG にする
+function svgToPng(svg, scale = 2) {
+  const w = parseFloat((/<svg[^>]*\swidth="([\d.]+)"/.exec(svg) || [])[1]) || 800;
+  const h = parseFloat((/<svg[^>]*\sheight="([\d.]+)"/.exec(svg) || [])[1]) || 600;
+  return new Promise((resolve, reject) => {
+    const panel = vscode.window.createWebviewPanel('jpUmlPng', 'JP UML: PNG に変換中…', { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, { enableScripts: true });
+    const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    let done = false;
+    const end = (fn) => { if (done) return; done = true; clearTimeout(timer); panel.dispose(); fn(); };
+    const timer = setTimeout(() => end(() => reject(new Error('PNG への変換が時間内に終わりませんでした'))), 20000);
+    panel.onDidDispose(() => end(() => reject(new Error('PNG への変換が止められました'))));
+    panel.webview.onDidReceiveMessage((m) => {
+      if (m && m.ready) { panel.webview.postMessage({ svg, w, h, scale }); return; }
+      if (m && m.ok) end(() => resolve(Buffer.from(String(m.data).split(',')[1], 'base64')));
+      else end(() => reject(new Error((m && m.error) || 'PNG に変換できませんでした')));
+    });
+    panel.webview.html = `<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'nonce-${nonce}';"></head>
+<body><p>PNG に変換しています…（すぐに閉じます）</p><script nonce="${nonce}">
+const vscode = acquireVsCodeApi();
+window.addEventListener('message', (ev) => {
+  const { svg, w, h, scale } = ev.data;
+  const img = new Image();
+  img.onload = () => {
+    try {
+      const c = document.createElement('canvas'); c.width = Math.ceil(w * scale); c.height = Math.ceil(h * scale);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      vscode.postMessage({ ok: true, data: c.toDataURL('image/png') });
+    } catch (e) { vscode.postMessage({ ok: false, error: String(e && e.message) }); }
+  };
+  img.onerror = () => vscode.postMessage({ ok: false, error: 'SVG を画像として読めませんでした' });
+  img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svg)));
+});
+vscode.postMessage({ ready: true });
+</script></body></html>`;
+  });
+}
+
+async function cmdSavePng(uri, index) {
+  const doc = await targetDoc(uri);
+  if (!doc) return;
+  const block = await pickBlock(doc, index, vscode.window.activeTextEditor);
+  if (!block) return;
+  try {
+    const png = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'PNG に変換しています…' }, () => svgToPng(renderBlock(block)));
+    let out = await svgUri(doc, block);
+    if (!out) return;
+    out = out.with({ path: out.path.replace(/\.svg$/i, '.png') });
+    await vscode.workspace.fs.writeFile(out, png);
+    vscode.window.showInformationMessage(`PNG を保存しました: ${show(out)}`);
+  } catch (e) { vscode.window.showErrorMessage(`PNG を保存できませんでした: ${errorText(e)}`); }
+}
+
 // ---------------------------------------------------------------- ツリー図からフォルダ・ファイルを作る
 
 const isTreeBlock = (b) => { try { return engine.parse(b.src).type === 'tree'; } catch (_) { return false; } };
@@ -329,6 +383,7 @@ class LensProvider {
       const range = new vscode.Range(b.fenceLine, 0, b.fenceLine, 0);
       return [
         new vscode.CodeLens(range, { title: 'SVG で保存', command: 'jpUml.saveSvg', arguments: [doc.uri, b.index] }),
+        new vscode.CodeLens(range, { title: 'PNG で保存', command: 'jpUml.savePng', arguments: [doc.uri, b.index] }),
         new vscode.CodeLens(range, { title: 'SVG をコピー', command: 'jpUml.copySvg', arguments: [doc.uri, b.index] }),
         ...(isTreeBlock(b) ? [new vscode.CodeLens(range, { title: 'フォルダ・ファイルを作成', command: 'jpUml.createTree', arguments: [doc.uri, b.index] })] : []),
       ];
@@ -385,6 +440,7 @@ function activate(context) {
     vscode.commands.registerCommand('jpUml.saveSvg', cmdSave),
     vscode.commands.registerCommand('jpUml.saveAll', cmdSaveAll),
     vscode.commands.registerCommand('jpUml.copySvg', cmdCopy),
+    vscode.commands.registerCommand('jpUml.savePng', cmdSavePng),
     vscode.commands.registerCommand('jpUml.createTree', cmdCreateTree),
     vscode.commands.registerCommand('jpUml.insertFolderTree', cmdInsertFolderTree),
     vscode.commands.registerCommand('jpUml.insertTemplate', cmdInsertTemplate),
