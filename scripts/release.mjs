@@ -354,9 +354,13 @@ function cmdBump(o) {
     }
     if (keys.includes('obsidian') || o.rest.includes('--sync')) fs.copyFileSync(path.join(OBSIDIAN_DIR, 'main.js'), path.join(VSCODE_DIR, 'engine/jp-uml.js'));
     const cl = path.join(VSCODE_DIR, 'CHANGELOG.md'); const log = fs.readFileSync(cl, 'utf8');
-    if (!new RegExp(`^## ${v.replace(/\./g, '\\.')}\\s*$`, 'm').test(log)) fs.writeFileSync(cl, log.replace(/^# Changelog\n/, `# Changelog\n\n## ${v}\n\n- （変更点を書いてください）\n`));
+    let placeholder = false;
+    if (!new RegExp(`^## ${v.replace(/\./g, '\\.')}\\s*$`, 'm').test(log)) {
+      if (/^## 未リリース\s*$/m.test(log)) fs.writeFileSync(cl, log.replace(/^## 未リリース\s*$/m, `## ${v}`));
+      else { fs.writeFileSync(cl, log.replace(/^# Changelog\n/, `# Changelog\n\n## ${v}\n\n- （変更点を書いてください）\n`)); placeholder = true; }
+    }
     ok(`VS Code 版: package.json・CHANGELOG.md を ${v} にしました${keys.includes('obsidian') ? '（エンジンも取りこみました）' : ''}`);
-    warn('CHANGELOG.md の「（変更点を書いてください）」を書きかえてください');
+    if (placeholder) warn('CHANGELOG.md の「（変更点を書いてください）」を書きかえてください');
   }
   info('コミットはしていません。変更点を確かめてからコミットしてください');
 }

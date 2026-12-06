@@ -1,6 +1,6 @@
 # Changelog
 
-## 未リリース
+## 1.6.0
 
 - 新しい図: 円グラフ（`pie`）とタイムライン（`timeline`）。
 - シーケンス図の `create participant`（途中から現れる参加者）と `destroy`（途中で消える参加者）。

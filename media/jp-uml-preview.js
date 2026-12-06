@@ -19,7 +19,7 @@ const engine = (function () {
 let obsidian = null;
 try { obsidian = require('obsidian'); } catch (_) { /* Node から使うとき */ }
 
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const FS = 14;                   // 文字サイズ(px)
 const LH = Math.round(FS * 1.4); // 行の高さ
 

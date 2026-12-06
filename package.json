@@ -1,8 +1,8 @@
 {
   "name": "jp-uml",
   "displayName": "JP UML Diagrams",
-  "description": "Draw flowcharts, sequence, class, state and ER diagrams, file trees, mind maps and Gantt charts in the Markdown preview with a Mermaid-based syntax that is easy to write in Japanese.",
-  "version": "1.5.0",
+  "description": "Draw flowcharts, sequence, class, state and ER diagrams, file trees, mind maps, Gantt charts, pie charts and timelines in the Markdown preview with a Mermaid-based syntax that is easy to write in Japanese.",
+  "version": "1.6.0",
   "publisher": "ueda-i",
   "license": "MIT",
   "author": {
@@ -25,6 +25,8 @@
   ],
   "keywords": [
     "gantt",
+    "pie chart",
+    "timeline",
     "mindmap",
     "er diagram",
     "state diagram",
